@@ -1,0 +1,8 @@
+.pio/
+.vscode/
+dist/
+__pycache__/
+*.pyc
+windows-flasher/**/bin/
+windows-flasher/**/obj/
+windows-flasher/dist/

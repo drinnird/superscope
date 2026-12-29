@@ -1,0 +1,110 @@
+# ESP-Stethoscope v0.1.0 — T-Display bench/menu test
+
+**Target:** original LilyGO TTGO T-Display ESP32 (ESP32-D0WDQ6, ST7789 135 x 240, 4 MB flash, no PSRAM). NOT T-Display-S3, T-QT, ESP32-C3 or ESP32-S3. Bluetooth Classic A2DP source is required.
+
+**Status:** source project, not a precompiled binary. Host-side gesture/DSP smoke tests pass. The full ESP32 toolchain and library downloads were unavailable in the authoring environment, so this project has NOT been compiled, flashed, or tested on hardware. It is a bench prototype, not a validated medical device. Do not use for patient assessment or clinical decisions.
+
+## Quick start (VS Code + PlatformIO)
+
+1. Extract the ZIP. Install [VS Code](https://code.visualstudio.com/) and its **PlatformIO IDE** extension. Open the extracted `ESP-Stethoscope` folder (the folder containing `platformio.ini`).
+2. Connect the original T-Display over USB-C using a data cable. No microphone or battery is required for this first test.
+3. In PlatformIO choose **Build** (check mark). It downloads the pinned dependencies on first build. The environment is `tdisplay`. No manual TFT_eSPI `User_Setup.h` changes are needed.
+4. Choose **Upload** (right arrow). If no port is detected, check the board's USB-serial driver and cable. If upload fails at 460800 baud, change `upload_speed = 115200` in `platformio.ini` and retry. If automatic bootloader entry fails, hold GPIO0 only while initiating bootloader/reset, then release. Do not hold it during normal power-up.
+5. Open Serial Monitor at 115200 baud for boot status and troubleshooting. After upload, reset normally if necessary.
+
+Command line equivalent, from the project folder (PlatformIO installed):
+
+```sh
+pio run -e tdisplay
+pio run -e tdisplay -t upload
+pio device monitor -b 115200
+```
+
+This project uses PlatformIO espressif32 6.9.0 (Arduino ESP32 2.0.17 / ESP-IDF 4.4.7), TFT_eSPI 2.5.43 and the framework's native Classic Bluetooth, Preferences/NVS, FreeRTOS and I2S/PDM drivers. No separate A2DP or PDM Arduino library needed. The huge_app partition is selected for Bluetooth application size; it does not offer dual-slot OTA. USB only, Wi-Fi never initialized. Do not substitute an ESP32-S3 board or Arduino core 3.x without porting the legacy APIs. An internet connection is needed on the **computer** for the first dependency download, not on the stethoscope.
+
+## First boot and controls
+
+- Default: Bluetooth ON, BLE disabled, Wi-Fi never initialized, mic OFF, demo screen ON, cardiac mode, +0 dB gain, 70% brightness. First unpaired startup automatically starts a Classic Bluetooth inquiry.
+- Put earbuds into pairing mode (disconnect them from a phone if necessary). The on-device list initially shows `Stop discovery` and `Back`; discovered devices are appended. Use DOWN taps to move to your earbuds, hold UP to select, then move to `Connect selected` and hold UP to confirm. No automatic selection of unknown devices. A successful connection is saved; later boots attempt reconnection. When mic is OFF, A2DP sends **silence**; demo data is screen-only. Earbud pairing/security compatibility varies; BLE Audio-only earbuds are not supported.
+- If your device does not appear, in Bluetooth settings change `Device filter` to `All`, then scan again. Class-of-device is a discovery hint, not a guarantee of A2DP support. Duplicate names can occur; device addresses are used internally. Only the most recently successfully connected device is remembered by this version; older Bluetooth bonds may remain until factory reset.
+- Hold both buttons for 1.5 seconds to leave pairing/settings and return to the listening screen. If you want to test without earbuds, use this immediately. Holding both at the listening screen opens settings. In settings, hold DOWN to go back.
+- With the intended screen facing you, USB-C at the right, UP is provisionally GPIO35 and DOWN GPIO0. The actual rotation and mapping must be verified on your board. Settings > Display & controls > Rotate 180 deg flips screen and button direction together; Reverse buttons swaps controls independently. If you cannot navigate because the assumed orientation is reversed, use the physical GPIO35 button as UP until you change settings.
+
+| Gesture | Listening screen | Menus |
+|---|---|---|
+| Tap UP | Next mode (wrap) | Move up |
+| Tap DOWN | Previous mode (wrap) | Move down |
+| Hold UP | +2 dB, repeats every 250 ms | Select/confirm once |
+| Hold DOWN | -2 dB, repeats every 250 ms | Back once |
+| Tap both | Mute/unmute | Back |
+| Hold both 1.5 s | Settings | Exit to listening |
+
+Hold threshold 500 ms; debounce 30 ms; chord window 120 ms. A long press does not also change modes. If changing gain per mode, startup/reconnection caps saved gain to +6 dB as a precaution. The 24 dB default gain ceiling and -12 dBFS fixed peak limit are engineering test settings, **not** a calibrated acoustic exposure limit.
+
+## Menu coverage
+
+- Bluetooth: radio on/off (confirmed restart), discovery start/stop, 15/30/60 s target scan duration (Classic inquiry rounds to 1.28 s units), audio/all device filter, saved device, reconnect, disconnect, forget, auto reconnect, first-boot scan, retry limit. Reconnect attempts use 5 s intervals after disconnection. Unknown device pairing requires user selection and confirmation; some earbuds may require additional security handling.
+- Audio: mic toggle (confirmed restart; default OFF), mode filter/wideband override, gain ceiling, mute, fixed output limit. Noise reduction intentionally OFF and not implemented.
+- Mode filters: select mode, change high/low cutoffs, restore defaults. Changes affect real audio path when mic is enabled. Default Hz bands: cardiac 20–800, pulmonary 50–4000, bowel 20–2000, vascular 20–1500, wideband 20–8000.
+- Display & controls: brightness, 180 degree rotation, reverse buttons, demo screen toggle.
+- Diagnostics: actual BT status, mic driver status/error, configured PCM sample rate (not measured negotiated rate), input level, raw clip count, audio underruns/overruns, event drops, free heap, uptime.
+- System: firmware version, fixed Wi-Fi/BLE off, restart, confirmed factory reset (settings and bonds). Settings persist in NVS; changes saved after 1.5 s inactivity. No patient audio is recorded.
+
+## What's real vs demo?
+
+| Feature | V0.1 status |
+|---|---|
+| Display and gestures | Implemented; board test pending |
+| Classic BT discovery, selected pairing, A2DP source, reconnect | Implemented using native API; actual earbud compatibility pending |
+| PDM I2S0 driver, PCM capture, mode filtering, gain ramp, limiter, stereo output | Implemented, disabled by default; hardware/audio testing pending |
+| Demo PCG, pulmonary/vascular spectrogram, bowel waveform, wideband waveform | Synthetic screen illustrations, clearly labeled DEMO DATA, never sent to earbuds |
+| Live waveform | Pre-gain PCM peak trace when mic enabled; no clinical measurement |
+| Real heart/respiratory rate, S1/S2, event counts, bruits, crackles, murmurs, bilateral comparison, live FFT | **Not implemented**; placeholders show `--` outside demo |
+| Battery gauge, power/sleep settings, audio-delay compensation, multi-device saved list | Not implemented in this first menu-test version |
+
+## After the SPK0641HT4H-1 breakout arrives
+
+With power disconnected, solder short wires:
+
+| Soldered breakout | Original T-Display |
+|---|---|
+| 3V3 | 3.3 V |
+| GND | GND |
+| CLK | GPIO26 |
+| DATA | GPIO25 |
+| SEL | GND |
+
+Soldered's pinout describes SEL low as right channel, which is selected in the driver. If the installed board revision/datasheet differs or samples are absent, verify clock/slot/channel selection before changing the wiring. The ESP32 legacy I2S PDM input uses the WS pin for PDM clock, I2S0, 44.1 kHz PCM, 64x PDM decimation (~2.8224 MHz clock). This is a proposed interface requiring oscilloscope/audio verification. Do not enable the driver on a floating DATA pin.
+
+With the microphone connected, Settings > Audio > Microphone > Enable & reboot. This turns demo display off and starts acquisition on reboot. You can also change `MIC_ENABLED_DEFAULT=0` to `1` in platformio.ini for a fresh NVS configuration, but existing saved preferences override that default. No extra mic library is necessary. The code limits digital peaks but actual earbud output SPL depends on the earbuds; start at the lowest earbud volume on a test fixture, not a patient. Do not use a USB-powered prototype on a person. Check input level and wave trace before attempting listening. Do not infer disease or absence of disease from any prototype reading.
+
+## First test checklist
+
+- [ ] Original board boots and shows discovery list with Wi-Fi off.
+- [ ] UP/DOWN directions match physical enclosure orientation; adjust rotation/reverse if needed.
+- [ ] Hold both to exit discovery; tap through all five modes both directions.
+- [ ] Hold each button: gain changes and mode does not change on release.
+- [ ] Hold both: settings; navigate, select, back, and exit.
+- [ ] Change brightness/filter, wait 2 seconds, restart; confirm settings persisted.
+- [ ] Put earbuds into pairing mode; scan, confirm selected device, check BT AUDIO status (silent by design).
+- [ ] Disconnect/reconnect, forget and rescan, and verify pairing on next restart.
+- [ ] Check diagnostics: mic disabled, no input data, no unexpected resets.
+- [ ] Turn BT off in settings and verify after restart; turn it back on.
+- [ ] If any screen or build issues occur, capture the complete PlatformIO error/serial log and the physical board orientation.
+
+## Host smoke test
+
+```sh
+g++ -std=c++11 -Wall -Wextra -pedantic -Iinclude tests/logic_test.cpp -o logic_test
+./logic_test
+```
+
+This checks gesture sequencing, repeat timing, debounce, wraparound, biquad sanity, and digital output clipping only. It is not an ESP32 compile or a hardware test.
+
+## Reference documentation
+
+- LilyGO board/pin mapping: https://github.com/Xinyuan-LilyGO/TTGO-T-Display and https://wiki.lilygo.cc/products/t-display-series/t-display/
+- TFT_eSPI setup 25: https://github.com/Bodmer/TFT_eSPI/blob/master/User_Setups/Setup25_TTGO_T_Display.h
+- ESP-IDF v4.4 A2DP: https://docs.espressif.com/projects/esp-idf/en/release-v4.4/esp32/api-reference/bluetooth/esp_a2dp.html
+- ESP-IDF v4.4 I2S: https://docs.espressif.com/projects/esp-idf/en/v4.4.3/esp32/api-reference/peripherals/i2s.html
+- Soldered pinout: https://docs.soldered.com/SPK0641HT-microphone/hardware/
