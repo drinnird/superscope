@@ -26,3 +26,7 @@ Upload the source to the same development branch/test repository used for H. Run
 ## Verification boundary
 
 Host C++ suites and Python interoperability/schema/package tests run in this environment; see TEST-RESULTS.txt. No target compile, flashing, actual LCD or audible verification here. No claim that remaining pops are eliminated. This is a nonclinical experimental checkpoint, not a final release.
+
+
+## CI trigger correction
+Automatic builds now run on pushes to `main` and `superscope-dev`. Manual dispatch remains available. This is a workflow-only correction; all firmware and flasher source is unchanged. Builds produce Actions artifacts only; no release publication. Disable any older active publishing workflow before uploading experimental source to main.

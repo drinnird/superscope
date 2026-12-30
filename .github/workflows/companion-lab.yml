@@ -2,7 +2,7 @@ name: Superscope companion bench build (no release)
 on:
   workflow_dispatch:
   push:
-    branches: [superscope-dev]
+    branches: [main, superscope-dev]
 permissions:
   contents: read
 jobs:

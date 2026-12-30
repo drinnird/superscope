@@ -1,3 +1,5 @@
+> **Checkpoint I CI fix:** Automatic bench builds run on pushes to `main` and `superscope-dev`, or manually through Actions. Six firmware artifacts are produced on successful builds; no release is published. If using an existing repository, ensure the old publishing workflow `.github/workflows/superscope-release.yml` is disabled or removed before committing experimental source. The workflow and packaging script must be in the repository root under `.github/`. Earlier branch restrictions and release instructions below are historical.
+
 > **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
 
 > **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
