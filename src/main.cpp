@@ -35,7 +35,6 @@
 #include "live_spectrum.h"
 #include "bt_peers.h"
 #include "bt_wizard.h"
-#include "bt_compat.h"
 #include "live_visual.h"
 #ifdef SUPERSCOPE_MIC_LAB
 #ifdef SUPERSCOPE_RECORD_LAB
@@ -63,12 +62,6 @@ sscontrol::Backend companionSettings;
 uint8_t saved[6]={}; String savedName; bool hasSaved=false;
 ssbt::Catalog savedPeers;
 bool reconnectPaused=false;
-// Compatibility options are local-only; defaults preserve the verified path.
-bool compatNoAvrc=false,compatCompare=false,compatPortableCod=false;
-bool portableCodRequested=false;
-bool sdpArmed=false,sdpPending=false,sdpTimedOut=false,sdpResult=false;
-uint32_t sdpAt=0;uint8_t sdpPeer[6]={};
-
 void persistPeers(){if(prefs.putBytes("peers1",&savedPeers,sizeof(savedPeers))!=sizeof(savedPeers))Serial.println("[BT] peer list save failed");}
 void pauseReconnect(bool pause){if(reconnectPaused==pause)return;reconnectPaused=pause;if(!prefs.putBool("btpause",pause))Serial.println("[BT] pause save failed");}
 void rememberPeer(const uint8_t* addr,const String& name){
@@ -113,12 +106,6 @@ void load(){
   if(hasSaved)prefs.getBytes("peer",saved,6);
   savedName=prefs.isKey("peername")?prefs.getString("peername",""):String();
   reconnectPaused=prefs.getBool("btpause",false);
-  compatNoAvrc=prefs.getBool("btnoavrc",false);compatCompare=prefs.getBool("btcompare",false);
-  compatPortableCod=prefs.getBool("btportcod",false);
-#ifdef SUPERSCOPE_SPP_LAB
-  // The SPP lab has its own security gate; do not mix experimental settings.
-  compatNoAvrc=false;compatCompare=false;compatPortableCod=false;
-#endif
   if(prefs.isKey("peers1")&&prefs.getBytesLength("peers1")==sizeof(savedPeers)){
     if(prefs.getBytes("peers1",&savedPeers,sizeof(savedPeers))!=sizeof(savedPeers)||!savedPeers.valid())savedPeers=ssbt::Catalog{};
   }
@@ -491,7 +478,7 @@ int32_t pcmCallback(uint8_t* data,int32_t len){
 
 // Native ESP-IDF 4.4 Bluetooth Classic source. Callbacks post fixed-size events
 // to the Arduino loop; all UI, NVS, connection policy lives on that loop.
-enum EventKind { FOUND, SCAN_STARTED, SCAN_STOPPED, PROFILE_READY, CONNECTION, AUDIO_STATE, MEDIA_ACK, AUTH_RESULT, ACL_UP, ACL_DOWN, SECURITY_REQUEST, PROFILE_DOWN, BOND_REMOVED, RC_LINK, RC_FEATURES, RC_CAPS, RC_ACK, RC_NOTIFY, LAB_COMPARE, SSP_COMPARE, SDP_UUID, SDP_DONE, KEY_NOTICE };
+enum EventKind { FOUND, SCAN_STARTED, SCAN_STOPPED, PROFILE_READY, CONNECTION, AUDIO_STATE, MEDIA_ACK, AUTH_RESULT, ACL_UP, ACL_DOWN, SECURITY_REQUEST, PROFILE_DOWN, BOND_REMOVED, RC_LINK, RC_FEATURES, RC_CAPS, RC_ACK, RC_NOTIFY, LAB_COMPARE };
 struct BtEvent {EventKind kind; int a=0,b=0;uint8_t addr[6]={};char name[64]={};int rssi=-127;bool audio=false;};
 QueueHandle_t events=nullptr;
 std::atomic<uint32_t> droppedEvents{0};
@@ -499,7 +486,7 @@ portMUX_TYPE peerMux=portMUX_INITIALIZER_UNLOCKED;
 uint8_t allowed[6]={};bool allowPeer=false;
 void authorize(const uint8_t* a){portENTER_CRITICAL(&peerMux);allowPeer=a!=nullptr;if(a)memcpy(allowed,a,6);portEXIT_CRITICAL(&peerMux);}
 bool permitted(const uint8_t* a){portENTER_CRITICAL(&peerMux);bool ok=allowPeer&&memcmp(a,allowed,6)==0;portEXIT_CRITICAL(&peerMux);return ok;}
-bool post(const BtEvent& e){if(events&&xQueueSend(events,&e,0)==pdTRUE)return true;droppedEvents++;return false;}
+void post(const BtEvent& e){if(events&&xQueueSend(events,&e,0)!=pdTRUE)droppedEvents++;}
 void gapCallback(esp_bt_gap_cb_event_t ev,esp_bt_gap_cb_param_t* p){
   BtEvent e{};
   switch(ev){
@@ -516,7 +503,7 @@ void gapCallback(esp_bt_gap_cb_event_t ev,esp_bt_gap_cb_param_t* p){
         if(!name)name=esp_bt_gap_resolve_eir_data(eir,ESP_BT_EIR_TYPE_SHORT_LOCAL_NAME,&n);
         if(name&&n){n=min((int)n,(int)sizeof(e.name)-1);memcpy(e.name,name,n);e.name[n]=0;}}
       // Class of Device is a hint, not definitive A2DP service detection.
-      e.a=cod;e.audio=((cod>>8)&0x1F)==4 || (cod & ((1UL<<18)|(1UL<<21)|(1UL<<22)));
+      e.audio=((cod>>8)&0x1F)==4 || (cod & ((1UL<<18)|(1UL<<21)|(1UL<<22)));
       post(e);break;}
     case ESP_BT_GAP_DISC_STATE_CHANGED_EVT:e.kind=p->disc_st_chg.state==ESP_BT_GAP_DISCOVERY_STARTED?SCAN_STARTED:SCAN_STOPPED;post(e);break;
     case ESP_BT_GAP_CFM_REQ_EVT:{
@@ -527,31 +514,12 @@ void gapCallback(esp_bt_gap_cb_event_t ev,esp_bt_gap_cb_param_t* p){
         break;
       }
 #endif
-      if(compatCompare&&permitted(p->cfm_req.bda)){
-        e.kind=SSP_COMPARE;e.a=p->cfm_req.num_val;memcpy(e.addr,p->cfm_req.bda,6);
-        if(!post(e))esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda,false); // fail closed on queue loss
-      }else{e.kind=SECURITY_REQUEST;e.a=1;memcpy(e.addr,p->cfm_req.bda,6);e.b=permitted(e.addr);post(e);esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda,e.b);}break;}
+      e.kind=SECURITY_REQUEST;e.a=1;memcpy(e.addr,p->cfm_req.bda,6);e.b=permitted(e.addr);post(e);esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda,e.b);break;}
     case ESP_BT_GAP_PIN_REQ_EVT:{
 #ifdef SUPERSCOPE_SPP_LAB
       if(sppLab.interceptPairing()){esp_bt_pin_code_t rejected={};esp_bt_gap_pin_reply(p->pin_req.bda,false,0,rejected);break;}
 #endif
-      e.kind=SECURITY_REQUEST;e.a=2;memcpy(e.addr,p->pin_req.bda,6);e.b=permitted(e.addr)&&!compatCompare;post(e);esp_bt_pin_code_t pin={};memset(pin,'0',sizeof(pin));esp_bt_gap_pin_reply(p->pin_req.bda,e.b,p->pin_req.min_16_digit?16:4,pin);break;}
-    case ESP_BT_GAP_KEY_NOTIF_EVT:e.kind=KEY_NOTICE;e.a=1;memcpy(e.addr,p->key_notif.bda,6);post(e);break;
-    case ESP_BT_GAP_KEY_REQ_EVT:e.kind=KEY_NOTICE;e.a=2;memcpy(e.addr,p->key_req.bda,6);post(e);esp_bt_gap_ssp_passkey_reply(p->key_req.bda,false,0);break;
-    case ESP_BT_GAP_RMT_SRVCS_EVT:{
-      // SDK-owned UUID list expires on callback return. Copy bounded text to queue.
-      const auto& q=p->rmt_srvcs;int count=q.uuid_list?q.num_uuids:0;bool sink=false;
-      for(int i=0;i<count;++i){const auto& u=q.uuid_list[i];
-        if(ssbt::audioSinkUuid(u.len,u.len==ESP_UUID_LEN_16?u.uuid.uuid16:u.len==ESP_UUID_LEN_32?u.uuid.uuid32:0,u.len==ESP_UUID_LEN_128?u.uuid.uuid128:nullptr))sink=true;
-        if(i>=12)continue;
-        BtEvent item{};item.kind=SDP_UUID;memcpy(item.addr,q.bda,6);item.a=i;
-        if(u.len==ESP_UUID_LEN_16)snprintf(item.name,sizeof(item.name),"%04X",unsigned(u.uuid.uuid16));
-        else if(u.len==ESP_UUID_LEN_32)snprintf(item.name,sizeof(item.name),"%08lX",(unsigned long)u.uuid.uuid32);
-        else if(u.len==ESP_UUID_LEN_128){for(int j=0;j<16;++j)snprintf(item.name+2*j,3,"%02X",unsigned(u.uuid.uuid128[j]));}
-        else snprintf(item.name,sizeof(item.name),"unknown length %u",unsigned(u.len));
-        post(item);
-      }
-      e.kind=SDP_DONE;e.a=q.stat;e.b=count;e.audio=sink;memcpy(e.addr,q.bda,6);post(e);break;}
+      e.kind=SECURITY_REQUEST;e.a=2;memcpy(e.addr,p->pin_req.bda,6);e.b=permitted(e.addr);post(e);esp_bt_pin_code_t pin={};memset(pin,'0',sizeof(pin));esp_bt_gap_pin_reply(p->pin_req.bda,permitted(p->pin_req.bda),p->pin_req.min_16_digit?16:4,pin);break;}
     case ESP_BT_GAP_REMOVE_BOND_DEV_COMPLETE_EVT:e.kind=BOND_REMOVED;e.a=p->remove_bond_dev_cmpl.status;memcpy(e.addr,p->remove_bond_dev_cmpl.bda,6);post(e);break;
     case ESP_BT_GAP_AUTH_CMPL_EVT:e.kind=AUTH_RESULT;e.a=p->auth_cmpl.stat;memcpy(e.addr,p->auth_cmpl.bda,6);post(e);break;
     case ESP_BT_GAP_ACL_CONN_CMPL_STAT_EVT:e.kind=ACL_UP;e.a=p->acl_conn_cmpl_stat.stat;e.b=p->acl_conn_cmpl_stat.handle;memcpy(e.addr,p->acl_conn_cmpl_stat.bda,6);post(e);break;
@@ -582,23 +550,21 @@ void avrcCallback(esp_avrc_ct_cb_event_t ev,esp_avrc_ct_cb_param_t* p){
 }
 struct Device{uint8_t addr[6];String name;int rssi;};
 std::vector<Device> devices;
-enum class Page { Home, Settings, Bluetooth, PairPrep, Discover, SavedPeers, ForgetPeers, BtSettings, BtCompat, SspConfirm, ConnectProgress, Audio, Display, Modes, Power, Diagnostics, System, ConfirmReset, ConfirmForget, ConfirmMic, ConfirmBT, ConfirmPair };
+enum class Page { Home, Settings, Bluetooth, PairPrep, Discover, SavedPeers, ForgetPeers, BtSettings, ConnectProgress, Audio, Display, Modes, Power, Diagnostics, System, ConfirmReset, ConfirmForget, ConfirmMic, ConfirmBT, ConfirmPair };
 uint8_t selectedPeer[6]={};
 Page forgetBack=Page::ForgetPeers;
 Page wizardOrigin=Page::SavedPeers;Device wizardDevice{};
-Page page=Page::Home;Page compareOrigin=Page::ConnectProgress;
-bool comparePending=false;uint8_t comparePeer[6]={};uint32_t compareCode=0,compareAt=0;
-int cursor=0;int selectedDevice=-1;int gainProfile=0;
+Page page=Page::Home;int cursor=0;int selectedDevice=-1;int gainProfile=0;
 void go(Page p){page=p;cursor=0;if(p==Page::Audio)gainProfile=s.mode;dirty=true;}
 String message;uint32_t messageUntil=0;
 void toast(const String& msg){message=msg;messageUntil=millis()+2600;dirty=true;Serial.println(msg);}
 String mac(const uint8_t* a){char b[18];snprintf(b,sizeof(b),"%02X:%02X:%02X:%02X:%02X:%02X",a[0],a[1],a[2],a[3],a[4],a[5]);return String(b);}
 bool btReady=false,scanning=false,connecting=false,connected=false,pendingConnect=false,manualStop=false;
 uint8_t target[6]={};String targetName;String btStatus="Starting";
-uint32_t nextRetry=0,nextMedia=0,connectAt=0,connectDeadline=0,scanAt=0,profileAt=0,chimeAt=0;int attempts=0;
+uint32_t nextRetry=0,nextMedia=0,connectAt=0,scanAt=0,profileAt=0,chimeAt=0;int attempts=0;
 bool wifiInitialized=false,wifiOff=false,chimeOnConnect=false;
 String btError="None",wifiError="None",bondStatus="Unknown",lastLink="None";
-uint32_t lastLinkMs=0,disconnectAt=0,lastAuthAt=0;unsigned authSuccesses=0;bool a2dpEstablished=false;bool disconnectPending=false;
+uint32_t lastLinkMs=0,disconnectAt=0;bool disconnectPending=false;
 bool forgetPending=false,forgetIssued=false,scanAfterDisconnect=false,switchAfterDisconnect=false;
 uint8_t forgetPeer[6]={};Device switchDevice{};
 uint32_t forgetAt=0,settleUntil=0;
@@ -732,69 +698,25 @@ bool initBT(){
   const uint8_t* local=esp_bt_dev_get_address();if(local)Serial.printf("[BT] local address=%s\n",mac(local).c_str());
   if(!btStep("Device name",esp_bt_dev_set_device_name("Superscope")))return false;
   if(!btStep("Scan mode",esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE)))return false;
-  esp_bt_io_cap_t capability=compatCompare?ESP_BT_IO_CAP_IO:ESP_BT_IO_CAP_NONE;
-  Serial.printf("[BT-DIAG] SSP=%s AVRCP-controller=%s\n",compatCompare?"DisplayYesNo":"Just Works",compatNoAvrc?"disabled":"enabled");
+  esp_bt_io_cap_t capability=ESP_BT_IO_CAP_NONE;
   if(!btStep("SSP config",esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE,&capability,sizeof(capability))))return false;
   esp_bt_pin_code_t pin={};if(!btStep("PIN config",esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE,0,pin)))return false;
   if(prefs.getBool("clearbonds",false)){clearBonds();prefs.remove("clearbonds");}
   // Native controller is optional; failure must not prevent A2DP playback.
-  if(!compatNoAvrc){esp_err_t avrc=esp_avrc_ct_register_callback(avrcCallback);
-    if(avrc==ESP_OK)avrc=esp_avrc_ct_init();
-    rcInitialized=avrc==ESP_OK;Serial.printf("[AVRCP] controller init: %s\n",esp_err_to_name(avrc));
-  }else Serial.println("[AVRCP] controller skipped; software volume fallback");
+  esp_err_t avrc=esp_avrc_ct_register_callback(avrcCallback);
+  if(avrc==ESP_OK)avrc=esp_avrc_ct_init();
+  rcInitialized=avrc==ESP_OK;Serial.printf("[AVRCP] controller init: %s\n",esp_err_to_name(avrc));
   if(!btStep("A2DP callback",esp_a2d_register_callback(a2dpCallback)))return false;
   if(!btStep("PCM callback",esp_a2d_source_register_data_callback(pcmCallback)))return false;
   if(!btStep("A2DP init",esp_a2d_source_init()))return false;
   btStatus="Starting A2DP";profileAt=millis()+8000;return true;
 }
-void logLocalCod(){esp_bt_cod_t cod{};esp_err_t rc=esp_bt_gap_get_cod(&cod);
-  if(rc==ESP_OK)Serial.printf("[BT-DIAG] local CoD major=0x%02X minor=0x%02X service=0x%03X raw=0x%06X\n",unsigned(cod.major),unsigned(cod.minor),unsigned(cod.service),unsigned((cod.service<<13)|(cod.major<<8)|(cod.minor<<2)));
-  else Serial.printf("[BT-DIAG] local CoD read: %s\n",esp_err_to_name(rc));}
-// Set only major/minor; do not claim additional Bluetooth profiles or services.
-// IDF 4.4.7 requires CoD changes after profile initialization. The request is
-// asynchronous: verify the readback before authorizing a connection in this mode.
-void requestPortableCod(){
-  if(!compatPortableCod||sleeping)return;
-  esp_bt_cod_t cod{};cod.major=ssbt::PortableAudioMajor;cod.minor=ssbt::PortableAudioMinor;
-  esp_err_t rc=esp_bt_gap_set_cod(cod,ESP_BT_SET_COD_MAJOR_MINOR);
-  portableCodRequested=rc==ESP_OK;
-  Serial.printf("[BT-DIAG] Portable Audio CoD request: %s (readback required before A2DP)\n",esp_err_to_name(rc));
-}
-bool verifyPortableCod(){
-  if(!compatPortableCod)return true;
-  esp_bt_cod_t cod{};const esp_err_t rc=esp_bt_gap_get_cod(&cod);
-  const bool ok=portableCodRequested&&rc==ESP_OK&&ssbt::portableAudioClass(cod.major,cod.minor);
-  Serial.printf("[BT-DIAG] Portable Audio CoD verified=%d read=%s major=0x%02X minor=0x%02X\n",ok,esp_err_to_name(rc),unsigned(cod.major),unsigned(cod.minor));
-  if(!ok){btError="CoD not verified";btStatus="CoD check failed";toast(btError);}
-  return ok;
-}
-void logSdkTraceConfig(){
-  // Report SDK build-time thresholds; do not enable raw HCI/key logging.
-#ifdef CONFIG_BT_LOG_AVDT_TRACE_LEVEL
-  Serial.printf("[BT-DIAG] SDK AVDT trace level=%d\n",CONFIG_BT_LOG_AVDT_TRACE_LEVEL);
-#else
-  Serial.println("[BT-DIAG] SDK AVDT trace level unavailable");
-#endif
-#ifdef CONFIG_BT_LOG_L2CAP_TRACE_LEVEL
-  Serial.printf("[BT-DIAG] SDK L2CAP trace level=%d\n",CONFIG_BT_LOG_L2CAP_TRACE_LEVEL);
-#else
-  Serial.println("[BT-DIAG] SDK L2CAP trace level unavailable");
-#endif
-#ifdef CONFIG_BT_LOG_BTM_TRACE_LEVEL
-  Serial.printf("[BT-DIAG] SDK BTM trace level=%d\n",CONFIG_BT_LOG_BTM_TRACE_LEVEL);
-#else
-  Serial.println("[BT-DIAG] SDK BTM trace level unavailable");
-#endif
-}
 void setConnectable(bool enabled){btStep("Connectable policy",esp_bt_gap_set_scan_mode(enabled?ESP_BT_CONNECTABLE:ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE));}
 void disconnectBT();
-void clearCompare(){comparePending=false;compareCode=0;if(page==Page::SspConfirm)go(compareOrigin);}
-void rejectCompare(){if(!comparePending)return;esp_err_t rc=esp_bt_gap_ssp_confirm_reply(comparePeer,false);Serial.printf("[BT-DIAG] SSP comparison rejected/cancelled: %s\n",esp_err_to_name(rc));clearCompare();}
 void beginScan(){
-  if(sdpPending){toast("SDP busy; wait or restart");return;}
   if(!btReady){toast(!s.bt?String("Bluetooth is off"):btError=="None"?String("Bluetooth initializing"):btError);return;}
   if(forgetPending){toast("Wait for forget");return;}
-  if(connected||connecting||disconnectPending||(settleUntil&&int32_t(millis()-settleUntil)<0)){const bool probe=sdpArmed;disconnectBT();sdpArmed=probe;devices.clear();scanAfterDisconnect=true;go(Page::Discover);toast("Disconnecting, then scan");return;}
+  if(connected||connecting||disconnectPending||(settleUntil&&int32_t(millis()-settleUntil)<0)){disconnectBT();devices.clear();scanAfterDisconnect=true;go(Page::Discover);toast("Disconnecting, then scan");return;}
   if(scanning){pendingConnect=false;manualStop=true;nextRetry=0;authorize(nullptr);if(hasSaved)pauseReconnect(true);go(Page::Discover);return;}
   scanAfterDisconnect=false;switchAfterDisconnect=false;devices.clear();manualStop=true;if(hasSaved)pauseReconnect(true);nextRetry=0;authorize(nullptr);setConnectable(false);pendingConnect=false;
   // Inquiry length is in 1.28-second units. Rounded to closest supported value.
@@ -811,28 +733,17 @@ const char* peerBond(const uint8_t* addr){
   return "Missing";
 }
 void connectTarget(){
-  pendingConnect=false;if(!btReady||connected||connecting||sleeping||disconnectPending||scanning||forgetPending||manualStop||sdpPending)return;
-  if(sdpArmed){ // Explicit, one-shot probe; no A2DP or automatic retry after it.
-    sdpArmed=false;sdpResult=true;sdpPending=true;sdpTimedOut=false;sdpAt=millis();memcpy(sdpPeer,target,6);
-    manualStop=true;pauseReconnect(true);nextRetry=0;authorize(nullptr);setConnectable(false);
-    Serial.printf("[BT-DIAG] SDP probe peer=%s (no pairing authorization)\n",mac(target).c_str());
-    btStatus="SDP probing";btError="None";
-    if(!btStep("SDP query",esp_bt_gap_get_remote_services(sdpPeer))){sdpPending=false;btStatus="SDP request failed";}
-    dirty=true;return;
-  }
-  if(!verifyPortableCod()){authorize(nullptr);setConnectable(false);nextRetry=0;manualStop=true;pauseReconnect(true);dirty=true;return;}
-  authorize(target);setConnectable(true);connecting=true;connectAt=millis();connectDeadline=connectAt+22000;lastAuthAt=0;authSuccesses=0;a2dpEstablished=false;btStatus="Connecting";dirty=true;
+  pendingConnect=false;if(!btReady||connected||connecting||sleeping||disconnectPending||scanning||forgetPending||manualStop)return;
+  authorize(target);setConnectable(true);connecting=true;connectAt=millis();btStatus="Connecting";dirty=true;
   if(attempts<1000000)attempts++;Serial.printf("[BT %lu] attempt=%d peer=%s name=%s bond=%s\n",(unsigned long)connectAt,attempts,mac(target).c_str(),targetName.c_str(),peerBond(target));
-  Serial.printf("[BT-DIAG] selected peer=%s catalog=%d preferred=%d SSP=%s AVRCP-init=%d\n",mac(target).c_str(),savedPeers.find(target)>=0,hasSaved&&ssbt::same(saved,target),compatCompare?"DisplayYesNo":"Just Works",rcInitialized);
   esp_err_t rc=esp_a2d_source_connect(target);
   if(!btStep("Connect",rc)){connecting=false;btStatus="Connect failed";dirty=true;scheduleRetry();if(!nextRetry){authorize(nullptr);setConnectable(false);}}
 }
 bool chooseDevice(const Device& d){
-  if(sdpPending){toast("SDP busy; wait or restart");return false;}
   if(!btReady||sleeping||forgetPending){toast(!s.bt?"Bluetooth is off":"Bluetooth busy");return false;}
-  if(!sdpArmed&&!savedPeers.canAdd(d.addr)){toast("Saved list full; forget one");return false;}
+  if(!savedPeers.canAdd(d.addr)){toast("Saved list full; forget one");return false;}
   if(connected&&!disconnectPending&&!manualStop&&ssbt::same(target,d.addr)){toast("Already connected");return true;}
-  if(connected||connecting||disconnectPending||(settleUntil&&int32_t(millis()-settleUntil)<0)){const bool probe=sdpArmed;disconnectBT();sdpArmed=probe;switchDevice=d;switchAfterDisconnect=true;toast("Switching device");return true;}
+  if(connected||connecting||disconnectPending||(settleUntil&&int32_t(millis()-settleUntil)<0)){disconnectBT();switchDevice=d;switchAfterDisconnect=true;toast("Switching device");return true;}
   scanAfterDisconnect=false;switchAfterDisconnect=false;pauseReconnect(true); // old preferred device must not resume before new success
   memcpy(target,d.addr,6);targetName=d.name;manualStop=false;attempts=0;nextRetry=0;
   if(scanning){pendingConnect=true;esp_bt_gap_cancel_discovery();btStatus="Stopping scan";}
@@ -843,8 +754,7 @@ ssbt::WizardStage connectionStage(){
     disconnectPending,connecting,connected,streamActive.load(),manualStop,nextRetry!=0);
 }
 void startWizardConnect(const Device& d,Page origin){
-  if(sdpPending){toast("SDP busy; wait or restart");return;}
-  sdpResult=false;btError="None";
+  btError="None";
   if(!chooseDevice(d))return;
   wizardDevice=d;wizardOrigin=origin;go(Page::ConnectProgress);
 }
@@ -862,7 +772,6 @@ void toggleAudioTest(){
   flushAudio=true;audioTestEnabled=true;companionSettings.observe(sscontrol::capture(s,muted,true));toast("Audio test looping");
 }
 void disconnectBT(){
-  rejectCompare();sdpArmed=false;
   stopAudioTest();
   manualStop=true;pauseReconnect(true);nextRetry=0;pendingConnect=false;streamActive=false;chimeAt=0;
   scanAfterDisconnect=false;switchAfterDisconnect=false;
@@ -880,11 +789,10 @@ void cancelDiscoveryWizard(){
   if(scanning)esp_bt_gap_cancel_discovery();
 }
 void cancelConnectionWizard(){
-  if(sdpPending){toast("SDP still running; wait or restart");return;}
   if(ssbt::wizardBusy(connectionStage()))disconnectBT();
 }
 void requestForget(const uint8_t* addr){
-  if(!btReady||forgetPending||sdpPending){toast("Bluetooth must be ready");return;}
+  if(!btReady||forgetPending){toast("Bluetooth must be ready");return;}
   if(!ssbt::validAddress(addr)){toast("No selected device");return;}
   memcpy(forgetPeer,addr,6);forgetPending=true;forgetIssued=false;
   if(switchAfterDisconnect&&ssbt::same(switchDevice.addr,addr))switchAfterDisconnect=false;
@@ -919,45 +827,32 @@ void handleBt(const BtEvent& e){
 #endif
   switch(e.kind){
     case LAB_COMPARE:break;
-    case SDP_UUID:Serial.printf("[BT-DIAG] SDP peer=%s uuid[%d]=%s\n",mac(e.addr).c_str(),e.a,e.name);break;
-    case SDP_DONE:
-      Serial.printf("[BT-DIAG] SDP result peer=%s status=0x%02X count=%d audioSink=%d (max 12 UUIDs logged; 128-bit raw order)\n",mac(e.addr).c_str(),e.a,e.b,e.audio);
-      if(sdpPending&&ssbt::same(e.addr,sdpPeer)){sdpPending=false;sdpTimedOut=false;settleUntil=millis()+1000;
-        btStatus=e.a==ESP_BT_STATUS_SUCCESS?"SDP complete":"SDP failed";btError=e.a==ESP_BT_STATUS_SUCCESS?(e.audio?"Audio Sink UUID found":"No Audio Sink UUID listed"):String("SDP status ")+e.a;toast(btError);}
-      break;
-    case SSP_COMPARE:
-      if(sleeping||manualStop||!connecting||disconnectPending||!permitted(e.addr)||!ssbt::same(e.addr,target)||comparePending){uint8_t a[6];memcpy(a,e.addr,6);esp_bt_gap_ssp_confirm_reply(a,false);break;}
-      comparePending=true;memcpy(comparePeer,e.addr,6);compareCode=e.a;compareAt=millis();compareOrigin=page;go(Page::SspConfirm);
-      Serial.printf("[BT-DIAG] SSP comparison requested peer=%s; waiting for local confirmation\n",mac(e.addr).c_str());break;
-    case KEY_NOTICE:Serial.printf("[BT-DIAG] SSP %s peer=%s (passkey not logged; entry unsupported)\n",e.a==1?"passkey notification":"passkey entry rejected",mac(e.addr).c_str());break;
     case PROFILE_READY:btReady=true;profileAt=0;btError="None";btStatus="Ready";Serial.println("[BT] A2DP profile ready");
-      logLocalCod();logSdkTraceConfig();requestPortableCod();importBonds();logBonds();manualStop=reconnectPaused;if(hasSaved&&!manualStop&&s.reconnect&&(!wokeFromSleep||s.wakeReconnect)&&!sleeping){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}else if(!hasSaved&&s.scanBoot&&!sleeping&&!manualStop)beginScan();break;
+      importBonds();logBonds();manualStop=reconnectPaused;if(hasSaved&&!manualStop&&s.reconnect&&(!wokeFromSleep||s.wakeReconnect)&&!sleeping){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}else if(!hasSaved&&s.scanBoot&&!sleeping&&!manualStop)beginScan();break;
     case PROFILE_DOWN:btReady=false;Serial.println("[BT] A2DP profile stopped");break;
     case SCAN_STARTED:Serial.printf("[BT %lu] inquiry started\n",(unsigned long)millis());scanning=true;btStatus="Discovering";break;
     case SCAN_STOPPED:Serial.printf("[BT %lu] inquiry ended; %u devices\n",(unsigned long)millis(),(unsigned)devices.size());scanning=false;if(pendingConnect)connectTarget();else btStatus="Scan complete";break;
     case FOUND:{
       if(!scanning||(!s.allDevices&&!e.audio))break;
       bool exists=false;for(auto &d:devices)if(!memcmp(d.addr,e.addr,6)){if(e.name[0])d.name=e.name;d.rssi=e.rssi;exists=true;break;}
-      if(!exists&&devices.size()<24){Serial.printf("[BT] discovered peer=%s name=%s RSSI=%d audioHint=%d CoD=0x%06X\n",mac(e.addr).c_str(),e.name,e.rssi,e.audio,unsigned(e.a));Device d{};memcpy(d.addr,e.addr,6);d.name=e.name[0]?String(e.name):mac(e.addr);d.rssi=e.rssi;devices.push_back(std::move(d));}break;}
+      if(!exists&&devices.size()<24){Serial.printf("[BT] discovered peer=%s name=%s RSSI=%d audioHint=%d\n",mac(e.addr).c_str(),e.name,e.rssi,e.audio);Device d{};memcpy(d.addr,e.addr,6);d.name=e.name[0]?String(e.name):mac(e.addr);d.rssi=e.rssi;devices.push_back(std::move(d));}break;}
     case CONNECTION:
       Serial.printf("[BT %lu] A2DP %s peer=%s reason=%d (%s) permitted=%d elapsed=%lu ms\n",(unsigned long)millis(),connName(e.a),mac(e.addr).c_str(),e.b,e.a==0?(e.b==0?"normal/local-or-remote":"abnormal"):"n/a",permitted(e.addr),(unsigned long)(millis()-connectAt));
-      if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTING&&permitted(e.addr)&&!manualStop&&!sleeping&&!disconnectPending){if(!connecting){connectAt=millis();connectDeadline=connectAt+22000;}connecting=true;nextRetry=0;btStatus="Connecting";}
+      if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTING&&permitted(e.addr)&&!manualStop&&!sleeping&&!disconnectPending){if(!connecting)connectAt=millis();connecting=true;nextRetry=0;btStatus="Connecting";}
       if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTING&&ssbt::terminalForTarget(e.addr,target,connected||connecting||disconnectPending)){if(!disconnectPending)disconnectAt=millis();disconnectPending=true;}
       if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTED){
         if(sleeping||manualStop||disconnectPending||!permitted(e.addr)){Serial.printf("[BT] rejecting unselected/late peer %s\n",mac(e.addr).c_str());uint8_t a[6];memcpy(a,e.addr,6);if(ssbt::same(a,target)&&!disconnectPending){disconnectPending=true;disconnectAt=millis();teardownTimedOut=false;}btStep("Reject connection",esp_a2d_source_disconnect(a));break;}
         if(connected)break; // duplicate link notification must not restart an in-flight command
         const bool samePeer=hasSaved&&ssbt::same(saved,e.addr);
         chimeOnConnect=samePeer?s.reconnectChime:s.chime;
-        if(!samePeer||compatNoAvrc){s.volume=min(s.volume,20);companionSettings.observe(sscontrol::capture(s,muted,audioTestEnabled.load()));changed();Serial.println(compatNoAvrc?"[AVRCP] diagnostic software mode: cap initial listening volume at 20%":"[AVRCP] new peer: cap initial listening volume at 20%");}
-        a2dpEstablished=true;connected=true;connecting=false;disconnectPending=false;manualStop=false;lastLinkMs=millis()-connectAt;attempts=0;nextRetry=0;btError="None";
+        if(!samePeer){s.volume=min(s.volume,20);companionSettings.observe(sscontrol::capture(s,muted,audioTestEnabled.load()));changed();Serial.println("[AVRCP] new peer: cap initial listening volume at 20%");}
+        connected=true;connecting=false;disconnectPending=false;manualStop=false;lastLinkMs=millis()-connectAt;attempts=0;nextRetry=0;btError="None";
         Serial.printf("[BT] Connected to %s\n",targetName.c_str());
         memcpy(saved,e.addr,6);hasSaved=true;savedName=targetName.length()?targetName:mac(saved);
         prefs.putBytes("peer",saved,6);prefs.putString("peername",savedName);rememberPeer(saved,savedName);pauseReconnect(false);logBonds();
         flushAudio=true;syncAudio();startVolumeSession();btStatus="Connected";nextMedia=millis()+200;
       }else if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTED){
         if(!ssbt::terminalForTarget(e.addr,target,connected||connecting||disconnectPending))break;
-        Serial.printf("[BT-DIAG] attempt end peer=%s authSuccesses=%u a2dpEstablished=%d elapsed=%lu ms\n",mac(e.addr).c_str(),authSuccesses,a2dpEstablished,(unsigned long)(millis()-connectAt));
-        if(comparePending&&ssbt::same(e.addr,comparePeer))clearCompare();
         connected=false;connecting=false;disconnectPending=false;streamActive=false;endVolumeSession();stopAudioTest();chimeAt=0;btStatus="Disconnected";lastLink=String("A2DP reason ")+e.b;
         teardownTimedOut=false;settleUntil=millis()+500;authorize(nullptr);
         if(!manualStop&&!sleeping)scheduleRetry();
@@ -969,16 +864,15 @@ void handleBt(const BtEvent& e){
       if(!streamActive){chimeAt=0;stopAudioTest();}break;}
     case MEDIA_ACK:Serial.printf("[BT %lu] media ACK cmd=%d status=%d\n",(unsigned long)millis(),e.a,e.b);if(connected&&!manualStop&&!sleeping&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)btStep("Media start",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START));break;
     case AUTH_RESULT:
-      if(comparePending&&ssbt::same(e.addr,comparePeer))clearCompare();
       Serial.printf("[BT %lu] authentication peer=%s status=0x%02x\n",(unsigned long)millis(),mac(e.addr).c_str(),e.a);
-      if(e.a==ESP_BT_STATUS_SUCCESS){if(permitted(e.addr)&&ssbt::same(e.addr,target)&&(connecting||connected)){lastAuthAt=millis();++authSuccesses;}if(permitted(e.addr)&&!manualStop)rememberPeer(e.addr,targetName);logBonds();}
+      if(e.a==ESP_BT_STATUS_SUCCESS){if(permitted(e.addr)&&!manualStop)rememberPeer(e.addr,targetName);logBonds();}
       else if(permitted(e.addr)||(nextRetry&&ssbt::same(e.addr,target))){disconnectBT();btError=String("Auth status ")+e.a;toast("Auth failed; retry or forget");}
       break;
     case BOND_REMOVED:
       Serial.printf("[BT] bond removal peer=%s status=%d\n",mac(e.addr).c_str(),e.a);
       if(forgetPending&&forgetIssued&&ssbt::same(e.addr,forgetPeer))finishForget(e.a==ESP_BT_STATUS_SUCCESS);
       break;
-    case ACL_UP:case ACL_DOWN:Serial.printf("[BT %lu] ACL %s peer=%s %s=0x%02x handle=%d\n",(unsigned long)millis(),e.kind==ACL_UP?"connect":"disconnect",mac(e.addr).c_str(),e.kind==ACL_UP?"status":"reason",e.a,e.b);if(permitted(e.addr))lastLink=String(e.kind==ACL_UP?"ACL status ":"ACL reason ")+String(e.a,HEX);if(e.kind==ACL_DOWN&&ssbt::same(e.addr,target)&&lastAuthAt){Serial.printf("[BT-DIAG] ACL ended %lu ms after latest successful authentication (loop event times)\n",(unsigned long)(millis()-lastAuthAt));lastAuthAt=0;}if(e.kind==ACL_DOWN&&comparePending&&ssbt::same(e.addr,comparePeer))clearCompare();break;
+    case ACL_UP:case ACL_DOWN:Serial.printf("[BT %lu] ACL %s peer=%s %s=0x%02x handle=%d\n",(unsigned long)millis(),e.kind==ACL_UP?"connect":"disconnect",mac(e.addr).c_str(),e.kind==ACL_UP?"status":"reason",e.a,e.b);if(permitted(e.addr))lastLink=String(e.kind==ACL_UP?"ACL status ":"ACL reason ")+String(e.a,HEX);break;
     case RC_LINK:
       if(!permitted(e.addr))break;
       Serial.printf("[AVRCP] link=%d peer=%s\n",e.a,mac(e.addr).c_str());
@@ -1006,12 +900,10 @@ void handleBt(const BtEvent& e){
 void serviceBT(){
   BtEvent e;for(unsigned i=0;i<16&&events&&xQueueReceive(events,&e,0)==pdTRUE;++i)handleBt(e);
   uint32_t now=millis();serviceVolume(now);
-  if(comparePending&&now-compareAt>=ssbt::CompareTimeoutMs){rejectCompare();disconnectBT();toast("Pairing confirmation timeout");}
-  if(sdpPending&&!sdpTimedOut&&now-sdpAt>=ssbt::SdpTimeoutMs){sdpTimedOut=true;btError="SDP timeout; restart";toast(btError);Serial.println("[BT-DIAG] SDP timeout; no further radio operations until result or restart");}
   if(profileAt&&(int32_t)(now-profileAt)>=0){profileAt=0;btError="A2DP ready timeout";btStatus="A2DP timeout";toast(btError);}
   if(chimeAt&&(int32_t)(now-chimeAt)>=0&&playbackTarget.load()>=0){chimeAt=0;if(playbackTarget.load()>0&&streamActive&&!muted&&!audioTestEnabled){chimeRequest++;toast("Connection chime");}}
   if(scanning && now-scanAt>(uint32_t)(s.scanSec+8)*1000){esp_bt_gap_cancel_discovery();scanAt=now;}
-  if(connecting&&!comparePending&&!disconnectPending&&int32_t(now-connectDeadline)>=0){btStep("Timed out; disconnect",esp_a2d_source_disconnect(target));disconnectPending=true;disconnectAt=now;btError="Connection timeout";toast("Connection timeout");}
+  if(connecting&&!disconnectPending&&now-connectAt>22000){btStep("Timed out; disconnect",esp_a2d_source_disconnect(target));disconnectPending=true;disconnectAt=now;btError="Connection timeout";toast("Connection timeout");}
   if(disconnectPending&&now-disconnectAt>5000&&!sleeping&&!teardownTimedOut){
     // Do not start another peer until the old A2DP teardown is confirmed.
     teardownTimedOut=true;streamActive=false;endVolumeSession();authorize(nullptr);nextRetry=0;manualStop=true;pauseReconnect(true);setConnectable(false);
@@ -1019,7 +911,7 @@ void serviceBT(){
     lastLink="Disconnect timeout";btStatus="Disconnect timeout";toast("Retry disconnect or restart");
   }
   serviceForget(now);
-  if(!sleeping&&!sdpPending&&!forgetPending&&!connected&&!connecting&&!disconnectPending&&!scanning&&(!settleUntil||int32_t(now-settleUntil)>=0)){
+  if(!sleeping&&!forgetPending&&!connected&&!connecting&&!disconnectPending&&!scanning&&(!settleUntil||int32_t(now-settleUntil)>=0)){
     settleUntil=0;
     if(scanAfterDisconnect){scanAfterDisconnect=false;beginScan();}
     else if(switchAfterDisconnect){switchAfterDisconnect=false;chooseDevice(switchDevice);}
@@ -1043,24 +935,24 @@ Row menuRow(int index,int& count){
     case Page::PairPrep:
       count=2;if(index==0)return {"Start discovery",""};if(index==1)return {"Back",""};return {};
     case Page::Discover:
-      count=2+int(devices.size());if(index==1)return {"Back",""};
+      count=2+int(devices.size());
       if(index==0)return {scanAfterDisconnect?"Cancel pending scan":scanning?"Stop discovery":"Scan again",String(devices.size())};
+      if(index==1)return {"Back",""};
       if(index>=2&&index<count){const auto& d=devices[index-2];return {shortText(d.name,23),savedPeers.find(d.addr)>=0?String("Saved"):String(d.rssi)+" dB"};}
       return {};
     case Page::SavedPeers:case Page::ForgetPeers:
       if(page==Page::SavedPeers&&savedPeers.count==0){count=2;if(index==0)return {"Pair new device",""};if(index==1)return {"Back",""};return {};}
-      count=int(savedPeers.count)+1;if(index==count-1)return {"Back",""};
+      count=1+int(savedPeers.count);if(index==int(savedPeers.count))return {"Back",""};
       if(index>=0&&index<int(savedPeers.count)){const auto& p=savedPeers.peers[index];String label=p.name[0]?String(p.name):mac(p.addr);
         return {shortText(label,23),connected&&!manualStop&&!disconnectPending&&ssbt::same(p.addr,target)?"Active":hasSaved&&ssbt::same(p.addr,saved)?"Last":""};}return {};
     case Page::ConnectProgress:{
-      auto stage=connectionStage();count=2;if(index==1)return {"Back",""};
-      if(index==0&&sdpResult)return {sdpPending?"SDP in progress":"Connect normally",""};
+      auto stage=connectionStage();count=2;
       if(index==0){
         if(ssbt::wizardSucceeded(stage))return {"Done - listen",""};
         if(ssbt::wizardBusy(stage))return {"Cancel connection",""};
         return {"Retry connection",""};
       }
-      return {};
+      if(index==1)return {"Back",""};return {};
     }
     case Page::Settings: {
       count=8;switch(index){
@@ -1077,19 +969,17 @@ Row menuRow(int index,int& count){
     }
     case Page::Bluetooth: {
       count=6;switch(index){
-        case 5:return {"Back",""};
         case 0:return {"Pair new device",""};
         case 1:return {"Connect to existing",String(savedPeers.count)};
         case 2:return {"Disconnect",""};
         case 3:return {"Forget device",""};
         case 4:return {"Bluetooth settings",""};
+        case 5:return {"Back",""};
         default:return {};
       }
     }
     case Page::BtSettings: {
-      count=12;switch(index){
-        case 10:return {"Compatibility",""};
-        case 11:return {"Back",""};
+      count=11;switch(index){
         case 0:return {"Bluetooth power",onOff(s.bt)};
         case 1:return {"Auto reconnect",s.reconnect?(reconnectPaused?"Paused":"On"):"Off"};
         case 2:return {"Scan on first boot",onOff(s.scanBoot)};
@@ -1100,18 +990,10 @@ Row menuRow(int index,int& count){
         case 7:return {"Reconnect chime",onOff(s.reconnectChime)};
         case 8:return {"Play test melody",""};
         case 9:return {"Audio test loop",onOff(audioTestEnabled.load())};
+        case 10:return {"Back",""};
         default:return {};
       }
     }
-    case Page::BtCompat:
-      count=5;switch(index){
-        case 0:return {"SDP next selection",sdpPending?"Busy":onOff(sdpArmed)};
-        case 1:return {"AVRCP controller",compatNoAvrc?"Off*":"On*"};
-        case 2:return {"SSP comparison",compatCompare?"On*":"Off*"};
-        case 3:return {"Portable audio CoD",compatPortableCod?"On*":"Off*"};
-        case 4:return {"Back",""};default:return {};
-      }
-    case Page::SspConfirm:{count=3;switch(index){case 0:return {"Reject",""};case 1:return {"Accept matching code",""};case 2:return {"Back",""};default:return {};}}
     case Page::Audio: {
       count=16;switch(index){
         case 0:return {"Microphone",s.mic?"On*":"Off"};
@@ -1246,9 +1128,9 @@ Row menuRow(int index,int& count){
     }
     case Page::ConfirmPair: {
       count=3;switch(index){
-        case 0:return {sdpArmed?"Probe selected (SDP)":"Connect selected",""};
-        case 1:return {"Cancel",""};
         case 2:return {"Back",""};
+        case 0:return {"Connect selected",""};
+        case 1:return {"Cancel",""};
         default:return {};
       }
     }
@@ -1258,7 +1140,7 @@ Row menuRow(int index,int& count){
 int rowCount(){int count=0;menuRow(-1,count);return count;}
 const char* pageTitle(){switch(page){
   case Page::Settings:return "SETTINGS";case Page::Bluetooth:return "BLUETOOTH";case Page::PairPrep:return "PAIR NEW DEVICE";case Page::Discover:return "SELECT DEVICE";
-  case Page::BtSettings:return "BT SETTINGS";case Page::BtCompat:return "BT COMPATIBILITY";case Page::SspConfirm:return "CONFIRM BT CODE";case Page::ConnectProgress:return "CONNECTION";
+  case Page::BtSettings:return "BT SETTINGS";case Page::ConnectProgress:return "CONNECTION";
   case Page::Audio:return "AUDIO";case Page::Modes:return "MODE FILTERS";case Page::Display:return "DISPLAY / CONTROLS";
   case Page::Power:return "POWER";case Page::Diagnostics:return "DIAGNOSTICS";case Page::System:return "SYSTEM";case Page::ConfirmReset:return "FACTORY RESET?";
   case Page::SavedPeers:return "CONNECT EXISTING";case Page::ForgetPeers:return "SELECT TO FORGET";case Page::ConfirmForget:return "FORGET DEVICE?";case Page::ConfirmMic:return "CHANGE MIC DRIVER?";case Page::ConfirmBT:return "CHANGE RADIO POWER?";
@@ -1272,8 +1154,7 @@ void back(){switch(page){
   case Page::ConfirmPair:go(Page::Discover);break;
   case Page::ConnectProgress:cancelConnectionWizard();go(wizardOrigin);break;
   case Page::ConfirmForget:go(forgetBack);break;
-  case Page::ConfirmBT:case Page::BtCompat:go(Page::BtSettings);break;
-  case Page::SspConfirm:rejectCompare();disconnectBT();break;
+  case Page::ConfirmBT:go(Page::BtSettings);break;
   case Page::ConfirmMic:go(Page::Audio);break;
   case Page::ConfirmReset:go(Page::System);break;
   default:go(Page::Settings);break;
@@ -1288,13 +1169,6 @@ void localSet(const char* key,int value){
   if(rc!=sscontrol::Result::Ok)toast("Setting rejected");
 }
 void activate(){
-  // All explicit Back rows share the same safe gesture path.
-  switch(page){
-    case Page::Discover:if(cursor==1){back();return;}break;
-    case Page::Bluetooth:case Page::BtSettings:case Page::BtCompat:case Page::PairPrep:case Page::SavedPeers:case Page::ForgetPeers:case Page::ConnectProgress:case Page::ConfirmPair:case Page::ConfirmForget:case Page::ConfirmBT:case Page::SspConfirm:
-      if(ssbt::lastBackRow(cursor,rowCount())){back();return;}break;
-    default:break;
-  }
   switch(page){
     case Page::Settings:{const Page pages[]={Page::Bluetooth,Page::Audio,Page::Modes,Page::Display,Page::Power,Page::Diagnostics,Page::System,Page::Home};go(pages[constrain(cursor,0,7)]);break;}
     case Page::Bluetooth:switch(cursor){
@@ -1303,6 +1177,7 @@ void activate(){
       case 2:disconnectBT();toast("Auto reconnect paused");break;
       case 3:go(Page::ForgetPeers);break;
       case 4:go(Page::BtSettings);break;
+      case 5:back();break;
     }break;
     case Page::BtSettings:switch(cursor){
       case 0:go(Page::ConfirmBT);break;
@@ -1314,34 +1189,18 @@ void activate(){
       case 6:localSet("connection_chime",!s.chime);break;
       case 7:localSet("reconnect_chime",!s.reconnectChime);break;
       case 8:if(!streamActive)toast("Connect earbuds first");else if(muted)toast("Unmute first");else if(audioTestEnabled)toast("Loop already playing");else{chimeRequest++;toast("Playing test melody");}break;
-      case 9:toggleAudioTest();break;
-      case 10:go(Page::BtCompat);break;
+      case 9:toggleAudioTest();break;case 10:back();break;
     }break;
-    case Page::BtCompat:
-#ifdef SUPERSCOPE_SPP_LAB
-      toast("Compatibility disabled in SPP lab");break;
-#else
-      if(cursor==0){if(!btReady||sdpPending||connected||connecting||disconnectPending||scanning||forgetPending||(settleUntil&&int32_t(millis()-settleUntil)<0)){toast("Disconnect first; wait until idle");break;}
-        sdpArmed=!sdpArmed;manualStop=true;pauseReconnect(true);nextRetry=0;authorize(nullptr);setConnectable(false);toast(sdpArmed?"Select device to probe SDP":"SDP probe disarmed");}
-      else if(cursor==1||cursor==2||cursor==3){if(sdpPending||connected||connecting||disconnectPending||scanning||forgetPending){toast("Disconnect first; wait until idle");break;}
-        const char* key=cursor==1?"btnoavrc":cursor==2?"btcompare":"btportcod";bool value=cursor==1?!compatNoAvrc:cursor==2?!compatCompare:!compatPortableCod;
-        if(!prefs.putBool(key,value)){toast("Option save failed");break;}pauseReconnect(true);Serial.printf("[BT-DIAG] %s=%d; restarting\n",key,value);restart();}
-      break;
-#endif
-    case Page::SspConfirm:
-      if(cursor==1&&ssbt::comparisonAllowed(comparePending,connecting,manualStop,disconnectPending,permitted(comparePeer),ssbt::same(comparePeer,target),sleeping,millis(),compareAt)){esp_err_t rc=esp_bt_gap_ssp_confirm_reply(comparePeer,true);Serial.printf("[BT-DIAG] SSP user accepted: %s\n",esp_err_to_name(rc));clearCompare();connectDeadline=millis()+22000;if(rc!=ESP_OK)disconnectBT();}
-      else {rejectCompare();disconnectBT();}break;
-    case Page::PairPrep:if(cursor==0)beginScan();break;
-    case Page::SavedPeers:if(!savedPeers.count){if(cursor==0)go(Page::PairPrep);}
-      else if(cursor>=0&&cursor<int(savedPeers.count))chooseSaved(savedPeers.peers[cursor].addr);break;
-    case Page::ForgetPeers:if(forgetPending){toast("Wait for forget");break;}if(cursor>=0&&cursor<int(savedPeers.count)){memcpy(selectedPeer,savedPeers.peers[cursor].addr,6);forgetBack=Page::ForgetPeers;go(Page::ConfirmForget);}break;
+    case Page::PairPrep:if(cursor==0)beginScan();else back();break;
+    case Page::SavedPeers:if(!savedPeers.count){if(cursor==0)go(Page::PairPrep);else back();}
+      else if(cursor<int(savedPeers.count))chooseSaved(savedPeers.peers[cursor].addr);else back();break;
+    case Page::ForgetPeers:if(forgetPending){toast("Wait for forget");break;}if(cursor<int(savedPeers.count)){memcpy(selectedPeer,savedPeers.peers[cursor].addr,6);forgetBack=Page::ForgetPeers;go(Page::ConfirmForget);}else back();break;
     case Page::Discover:if(cursor==0){if(scanAfterDisconnect||scanning)cancelDiscoveryWizard();else beginScan();}
-      else if(cursor>=2&&cursor-2<(int)devices.size()){selectedDevice=cursor-2;go(Page::ConfirmPair);}break;
+      else if(cursor==1)back();else if(cursor-2<(int)devices.size()){selectedDevice=cursor-2;go(Page::ConfirmPair);}break;
     case Page::ConfirmPair:if(cursor==0&&selectedDevice>=0&&selectedDevice<(int)devices.size())startWizardConnect(devices[selectedDevice],Page::Discover);else back();break;
     case Page::ConnectProgress:{
       auto stage=connectionStage();
-      if(cursor!=0)break;
-      if(sdpResult){if(!sdpPending)startWizardConnect(wizardDevice,wizardOrigin);break;}
+      if(cursor!=0){back();break;}
       if(ssbt::wizardSucceeded(stage))go(Page::Home);
       else if(ssbt::wizardBusy(stage)){cancelConnectionWizard();go(wizardOrigin);}
       else startWizardConnect(wizardDevice,wizardOrigin);
@@ -1413,16 +1272,12 @@ void renderMenu(){
   int start=max(0,min(cursor-3,count-5));
   Row visible[5];for(int slot=0;slot<5&&start+slot<count;++slot)visible[slot]=menuRow(start+slot,count);
   if(page==Page::PairPrep){visible[2]={"Put earbuds in pairing mode.",""};visible[3]={"Then select Start discovery.",""};}
-  if(page==Page::ForgetPeers&&savedPeers.count==0)visible[1]={"No saved devices",""};
   if(page==Page::ConnectProgress){visible[2]={"Device:", ""};visible[3]={shortText(wizardDevice.name,32),""};}
   String footer="Tap: move | Hold UP: select";
-  if(page==Page::PairPrep)footer=sdpArmed?"SDP armed: next selection only":"Put earbuds in pairing mode";
+  if(page==Page::PairPrep)footer="Put earbuds in pairing mode";
   if(page==Page::Discover)footer=scanAfterDisconnect?"Waiting for old device to disconnect":teardownTimedOut?"Retry disconnect or restart":scanning?"Searching... select your device":devices.empty()?"No devices found; scan again":"Hold UP to select device";
-  if(page==Page::SavedPeers&&sdpArmed)footer="SDP armed: select peer to probe";
   if(page==Page::SavedPeers&&savedPeers.count==0)footer="No saved devices; pair a new one";
   if(page==Page::ForgetPeers&&savedPeers.count==0)footer="No saved devices to forget";
-  if(page==Page::SspConfirm){char code[7];snprintf(code,sizeof(code),"%06lu",(unsigned long)(compareCode%1000000));visible[3]={String("Code: ")+code,""};visible[4]={shortText(targetName,32),""};footer="Accept only if both codes match";}
-  if(page==Page::BtCompat)footer="* Select to change and restart";
   if(page==Page::ConnectProgress){
     auto stage=connectionStage();
     switch(stage){
@@ -1436,7 +1291,6 @@ void renderMenu(){
       case ssbt::WizardStage::TeardownBlocked:visible[4]={"Disconnect timeout",""};footer="Retry connection or restart";break;
     }
   }
-  if(page==Page::ConnectProgress&&sdpResult){visible[4]={sdpPending?(sdpTimedOut?"SDP timeout":"SDP probing"):btStatus,""};footer=sdpPending?"Wait for result; restart if stuck":btError;}
   if(page==Page::ConfirmPair&&selectedDevice>=0&&selectedDevice<(int)devices.size())footer=shortText(devices[selectedDevice].name,33);
   if(page==Page::ConfirmForget){int i=savedPeers.find(selectedPeer);footer=shortText(i>=0?String(savedPeers.peers[i].name):mac(selectedPeer),33);}
   if(page==Page::ConfirmMic)footer="Enable only after wiring mic";
@@ -1451,10 +1305,10 @@ void renderMenu(){
   if(!plotOK){lcd.fillScreen(BG);lineText(pageTitle(),4,2);lineText("Buffer unavailable",4,119);}
   else{plot.fillSprite(BG);plot.setTextColor(0x6E96,BG);plot.drawString(pageTitle(),5,2,2);plot.setTextColor(DIM,BG);plot.drawRightString(status,235,2,2);plot.drawFastHLine(0,19,240,PANEL);pushBand(0,21);}
   for(int slot=0;slot<5;slot++){
-    int i=start+slot,y=21+slot*19;uint16_t bg=i<count&&i==cursor?PANEL:BG;
+    int i=start+slot,y=21+slot*19;uint16_t bg=i==cursor?PANEL:BG;
     String left="",right="";
     if(i<count){left=(i==cursor?"> ":"  ")+visible[slot].label;right=visible[slot].value;}
-    else if((page==Page::ConnectProgress&&slot>=2)||(page==Page::PairPrep&&(slot==2||slot==3))||(page==Page::ForgetPeers&&savedPeers.count==0&&slot==1)||(page==Page::SspConfirm&&slot>=3))left=visible[slot].label;
+    else if((page==Page::ConnectProgress&&slot>=2)||(page==Page::PairPrep&&(slot==2||slot==3)))left=visible[slot].label;
     while(lcd.textWidth(right,2)>105&&right.length())right.remove(right.length()-1);
     int avail=230-lcd.textWidth(right,2)-(right.length()?8:0);
     while(lcd.textWidth(left,2)>avail&&left.length())left.remove(left.length()-1);
@@ -1658,7 +1512,7 @@ void beginShutdown(){
 #ifdef SUPERSCOPE_SPP_LAB
   sppLab.revoke(millis(),"shutdown");
 #endif
-  rejectCompare();sdpArmed=false;authorize(nullptr);sleeping=true;warningEnabled=false;stopAudioTest();saveNow();manualStop=true;nextRetry=0;pendingConnect=false;chimeAt=0;audioMuted=true;shutdownAt=millis();shutdownPhase=1;dirty=true;
+  sleeping=true;warningEnabled=false;stopAudioTest();saveNow();manualStop=true;nextRetry=0;pendingConnect=false;chimeAt=0;audioMuted=true;shutdownAt=millis();shutdownPhase=1;dirty=true;
   Serial.println("[POWER] saving settings and stopping audio");stopMicRequested=true;
   if(btReady){setConnectable(false);if(scanning)btStep("Sleep cancel scan",esp_bt_gap_cancel_discovery());if(connected&&streamActive)btStep("Sleep media stop",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_STOP));}
 }
@@ -1717,7 +1571,7 @@ void processButtons(){
   if(volumePopup.update(u,d,now))dirty=true;
   Gesture g=buttons.tick(u,d,now);if(g==Gesture::None)return;
   if(menuHoldLock&&(g==Gesture::UpHold||g==Gesture::DownHold))return;
-  if(g==Gesture::BothHold){if(page==Page::Home){volumePopup.cancel();go(Page::Settings);}else {if(page==Page::SspConfirm){rejectCompare();disconnectBT();}if(page==Page::ConnectProgress)cancelConnectionWizard();scanAfterDisconnect=false;switchAfterDisconnect=false;if(scanning){manualStop=true;pendingConnect=false;esp_bt_gap_cancel_discovery();}go(Page::Home);}return;}
+  if(g==Gesture::BothHold){if(page==Page::Home){volumePopup.cancel();go(Page::Settings);}else {if(page==Page::ConnectProgress)cancelConnectionWizard();scanAfterDisconnect=false;switchAfterDisconnect=false;if(scanning){manualStop=true;pendingConnect=false;esp_bt_gap_cancel_discovery();}go(Page::Home);}return;}
   if(page==Page::Home){
     if(g==Gesture::UpTap||g==Gesture::DownTap){localSet("volume_pct",stepVolume(s.volume,g==Gesture::UpTap?5:-5));if(s.volumePopup)volumePopup.show(g==Gesture::UpTap,u,d,now);dirty=true;}
     else if(g==Gesture::UpHold||g==Gesture::DownHold){localSet("mode",wrapIndex(s.mode+(g==Gesture::UpHold?1:-1),MODE_COUNT));volumePopup.cancel();dirty=true;}

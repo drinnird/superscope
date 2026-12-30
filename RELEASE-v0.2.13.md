@@ -1,0 +1,21 @@
+# Superscope v0.2.13 / Windows Flasher v1.3
+
+Owner decisions: stop pursuing Ray-Ban Meta interoperability; retain the Bluetooth wizard, individual saved devices, disconnect/forget policy, selectable Back rows and Connect selected as the first/default confirmation row. Improve the flasher's release identification and ask for consent before full/program flash checks.
+
+## Firmware
+
+Restores the normal v0.2.8 Bluetooth implementation with the later Back rows on pairing, forget and radio-power confirmation screens and the v0.2.11 Connect-first ordering. Retains the corrected selected-peer bond log. Removes active SDP, AVRCP-disable, interactive SSP and Portable Audio CoD experiments and associated detailed logs; old diagnostic NVS keys are ignored, not erased. Standard AVRCP and SSP Just Works are restored. All other production firmware behavior, settings schema, microphone defaults, DSP and mechanical plan are preserved. The compatibility helpers and host tests are archived in `archive/bt-compat-v0.2.12`; their tests remain in the host suite. Full v0.2.12 source ZIP remains the rollback reference for experiments. `BT-COMPAT-BENCH.md` and older release notes are historical.
+
+Known limitation: Meta glasses advertise Audio Sink and bond but do not establish A2DP with the tested ESP32 stack. Two other earbuds worked in the earlier hardware sessions; this does not prove universal compatibility. The previous sleep/reconnect shutdown crash remains an independent unresolved defect.
+
+## Flasher v1.3
+
+Reads the `name` field in the same validated GitHub Releases API response and displays the firmware version first, then publication date/time, short commit and build tag. The loaded online package label (also shown in the confirmation) carries the corresponding release version. Recognizes historical titles with a `Superscope vX.Y.Z` prefix. Missing/unrecognized version titles display Unknown version; local packages retain their manifest identity. The title is informational metadata, not an independently verified embedded firmware version. Asset digest, commit/run identity and all existing package checks remain unchanged.
+
+Full Flash and Program Flash now prompt immediately, before closing the serial monitor, resetting the board, identifying the hardware or reading flash. The default is No. Declining leaves the board/monitor untouched. The dialog displays the loaded package, selected COM port and operation-specific data impact. The MAC is identified and logged only after consent; same-device identity verification before writing, preserve layout readbacks, baud fallback and image hash checks remain mandatory. Full-chip erase/Erase & Flash retain their separate existing confirmations and verified erase procedures. GitHub release tag, manifest format, packaging and automatic release logic are unchanged; release metadata and flasher version metadata updated.
+
+## Verification
+
+Full firmware host regression script passed, including archived compatibility tests and DSP tests. Source inspection verified early confirmation order and unchanged erase/write methods, existing package/flash validation, settings schema and DSP headers. New C# tests cover version parsing and unknown-title fallback; .NET SDK is not installed in the editing environment, so the C# tests and Windows target compilation have not run here. ESP32 target compilation and physical validation also remain pending. Existing GitHub Actions runs both builds/tests before release. Use Program Flash only after CI passes, and do not erase existing user data. Download/extract the new `SuperscopeFlasher-Windows-x64.zip` to use the new GUI; no additional software installation is required for the portable release. The old v1.2 flasher remains compatible with the firmware package.
+
+Physical smoke test: launch v1.3; check version labels on several releases; download an older release and verify the loaded label changes; open monitor, click Program Flash and choose No (no USB reset or monitor closure); confirm Yes and check normal preflight/verification. Verify Full Flash dialog similarly without writing unnecessarily. Reconnect both reference earbuds and check wizard navigation, volume and test melody. MEMS verification remains pending. Research prototype, not for clinical use.

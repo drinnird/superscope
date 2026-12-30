@@ -1,0 +1,1 @@
+Historical compatibility-only helpers and tests from v0.2.12. No production firmware includes this header. The host test suite still runs the archived tests as required. For the complete experimental firmware and UI use the preserved v0.2.12 source ZIP and historical BT-COMPAT-BENCH.md. The Meta glasses issue is deferred by owner decision.

@@ -51,7 +51,7 @@ internal sealed class MainForm : Form
     private SerialPort? serial;
     public MainForm()
     {
-        Text="Superscope ESP32 Firmware Flasher v1.2 | Menu-test firmware"; ClientSize=new Size(920,760); MinimumSize=new Size(790,680); StartPosition=FormStartPosition.CenterScreen;
+        Text="Superscope ESP32 Firmware Flasher v1.3"; ClientSize=new Size(920,760); MinimumSize=new Size(790,680); StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Segoe UI",10); BackColor=Color.FromArgb(244,247,248); ForeColor=Color.FromArgb(27,43,49);
         // Give every control row its preferred height; only the serial console
         // receives the remaining client area. Avoid nested Fill-docked GroupBoxes,
@@ -98,7 +98,7 @@ internal sealed class MainForm : Form
         erase.Click+=async(_,_)=>await EraseFlash(false);eraseAndFlash.Click+=async(_,_)=>await EraseFlash(true);wifi.Click+=async(_,_)=>await ConfigureWifi(); flash.Click+=async(_,_)=>await Flash(false); programFlash.Click+=async(_,_)=>await Flash(true); monitor.Click+=(_,_)=>ToggleMonitor(); save.Click+=(_,_)=>SaveLog(); clear.Click+=(_,_)=>ClearLog(); browser.Click+=(_,_)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/drinnird/superscope/releases/"){UseShellExecute=true});Append("Opening https://github.com/drinnird/superscope/releases/. ");}catch(Exception ex){Append(ex.Message);}};
         serialTimer.Tick+=(_,_)=>ReadSerial(); portsTimer.Tick+=(_,_)=>{if(!busy&&serial==null)RefreshPorts(false);};portsTimer.Start(); FormClosing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show(this,"An operation is in progress. Do not disconnect the device.");}else {portsTimer.Stop();CloseMonitor();}};
         Shown+=async (_,_)=>{await Work(async()=>{using var c=new CancellationTokenSource(TimeSpan.FromMinutes(2));var items=await ReleaseClient.List(c.Token);releases.Items.Clear();releases.Items.AddRange(items.Cast<object>().ToArray());if(items.Length>0){releases.SelectedIndex=0;var p=await ReleaseClient.Download(items[0],c.Token);package=p;firmware.Text=$"{p.Label} | commit {p.Commit[..12]} | 4 verified images";Append(firmware.Text);}else Append("No Superscope releases yet. Run the GitHub Actions workflow.");});};
-        RefreshPorts();UpdateUi();if(!File.Exists(toolPath))Append("Bundled tools/esptool.exe is missing. Extract the complete flasher release ZIP again.");Append("Wi-Fi provisioning is retained for a future compatible firmware; disabled in this version.");Append("Select the isolated board's COM port. Full Flash or Program Flash resets the board to identify it, then asks before writing. Close other serial monitors first.");
+        RefreshPorts();UpdateUi();if(!File.Exists(toolPath))Append("Bundled tools/esptool.exe is missing. Extract the complete flasher release ZIP again.");Append("Wi-Fi provisioning is retained for a future compatible firmware; disabled in this version.");Append("Select the isolated board's COM port. Full Flash or Program Flash asks first, then resets the board to identify it and checks compatibility before writing. Close other serial monitors first.");
     }
     private static FlowLayoutPanel Row(params Control[] controls)
     {
@@ -185,8 +185,16 @@ internal sealed class MainForm : Form
     }
     private async Task Flash(bool programOnly)
     {
-        if(package==null||!File.Exists(toolPath)||ports.SelectedItem is not string port)return;
+        if(busy||package==null||!File.Exists(toolPath)||ports.SelectedItem is not string port)return;
         var p=package;var exe=Path.GetFullPath(toolPath);int speed=(int)baud.SelectedItem!;bool keep=programOnly||preserve.Checked;
+        // Confirm intent before any USB operation. Identity is verified after consent.
+        string action=programOnly?"Program Flash":"Full Flash";
+        string effect=programOnly?"Only application firmware will be written at 0x10000. Data partitions and OTA selection will not be erased. Firmware must support the existing data schema.":keep?"All four firmware regions will be written after confirming the existing bootloader and partition table match. NVS will not be erased.":"All four firmware regions will be written. Existing user data may become inaccessible if the layout changes. This is NOT a factory reset; no full-chip erase.";
+        portsTimer.Stop();
+        DialogResult consent;
+        try{consent=MessageBox.Show(this,$"{action}: {p.Label} to {port}?\n\n{effect}\n\nDevice identity and compatibility will be checked before writing. Only continue if disconnected from patient-contact wiring. Do not unplug or swap boards.","Confirm firmware write",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);}
+        finally{portsTimer.Start();}
+        if(consent!=DialogResult.Yes){Append("Write cancelled; no USB operation performed.");return;}
         if(serial!=null){Append("[USB] Closing serial monitor.");CloseMonitor();}
         await Work(async()=>{
             await WaitForPort(port);
@@ -205,8 +213,6 @@ internal sealed class MainForm : Form
                     }
                     Append("Preserve preflight passed: bootloader and partition table match exactly.");
                 }
-                string effect=programOnly?"Only application firmware will be written at 0x10000. Data partitions and OTA selection will not be erased. Firmware must support the existing data schema.":keep?"All four firmware regions will be written after confirming the existing bootloader and partition table match. NVS will not be erased.":"All four firmware regions will be written. Existing user data may become inaccessible if the layout changes. This is NOT a factory reset; no full-chip erase.";
-                if(MessageBox.Show(this,$"Flash the {p.Label} to {port} ({mac})?\n\n{effect}\n\nOnly continue if disconnected from patient-contact wiring. Do not unplug or swap boards.","Confirm firmware write",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){Append("Write cancelled; board may still be in bootloader mode.");return;}
                 await VerifyIdentity(exe,port,mac);
                 int count=programOnly?1:4;Append($"Writing {count} validated flash regions. Do not disconnect.");
                 await WriteWithFallback(exe,port,mac,speed,p,directory,programOnly);Append($"SUCCESS: {count} region hashes verified. Boot not yet confirmed.");

@@ -1,4 +1,4 @@
-> **Current source v0.2.12:** [Release notes](RELEASE-v0.2.12.md), [Bluetooth interoperability bench plan](BT-COMPAT-BENCH.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Adds opt-in Portable Audio device classification and reports SDK trace configuration. Default Bluetooth connection path preserved.
+> **Current source v0.2.13:** [Release notes](RELEASE-v0.2.13.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Standard Bluetooth path restored; compatibility experiments archived. Windows flasher v1.3 adds version-first selection and early confirmation.
 
 # Superscope v0.2.4 - fixed-scale pulmonary visualization
 
@@ -10,7 +10,7 @@ Current instructions: [RELEASE-v0.2.0.md](RELEASE-v0.2.0.md). Standard firmware 
 
 # Superscope v0.1.9 — efficiency and architecture audit
 
-Current instructions: [RELEASE-v0.2.12.md](RELEASE-v0.2.12.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+Current instructions: [RELEASE-v0.2.13.md](RELEASE-v0.2.13.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and Windows flasher v1.2 package compatibility are mandatory (v1.3 recommended); release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
 
 ## Historical documentation
 
