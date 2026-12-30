@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-#define FIRMWARE_VERSION "0.2.5"
+#define FIRMWARE_VERSION "0.2.6"
 #ifndef MIC_ENABLED_DEFAULT
 #define MIC_ENABLED_DEFAULT 0
 #endif

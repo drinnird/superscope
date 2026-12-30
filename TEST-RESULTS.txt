@@ -40,11 +40,8 @@ PASS: mock native SPP adapter lifecycle, denied open, approved framed request, t
 PASS: recording session, queue overflow/sample gap, exact cap, capture fault, stop, abandon, PCM and CRC; queue 4280 bytes
 PASS: C++ to Python wire/CRC interoperability, WAV byte accuracy, known gaps, missing frames, malformed data, missing END and complete recording
 PASS: schema descriptors match all 43 C++ entries
-/tmp/tmp6v9mw8xf/dist/Superscope-Firmware-ESP32.zip
+/tmp/tmpqb037z9f/dist/Superscope-Firmware-ESP32.zip
 PASS: synthetic bench package manifest/hashes and invalid partition rejection (no actual firmware)
+
+Full run reached execution timeout during final replay step; replay rerun separately below.
 WAV replay + synthetic annotation scoring: {'eligible_windows': 5, 'accepted_windows': 5, 'coverage': 1.0, 'mae': 2.842170943040401e-15, 'bias': 2.842170943040401e-15}
-PASS: peak reducer, fixed respiratory dBFS scale/gaps, waveform autoscale, history rollover, stale/epoch rejection, FFT mailbox ownership; static visual state 4524 bytes, FFT scratch 8192 bytes
-PASS: spectrum DC rejection, 991 Hz bin, dBFS amplitude, clipping and bounds
-Settings backend: all tests passed (43 fields)
-PASS: unchanged settings skipped, one-key volume save, original key/type mapping, failed-write retry and array edits
-PASS: authorization gate, hello, 43 settings, 8 schema pages, stale writes, atomicity, confirmation policies, busy and frame limits (max state 958 bytes)

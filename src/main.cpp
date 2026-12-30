@@ -1171,6 +1171,28 @@ void drawPhaseStrip(const ssanalysis::Phase& phase){
   const uint16_t colors[]={0x5DDB,0x2B4D,0xFE08,0x2448};
   for(unsigned i=0;i<4;++i){sum+=phase.ms[i];unsigned end=2+236u*sum/total;if(end>x)plot.fillRect(x,42,end-x,5,colors[i]);x=end;}
 }
+// Shared footer renderer for the sprite and direct LCD fallback. A fixed red
+// badge is visible for the entire muted session, including during notices.
+template<class Surface> void drawHomeFooter(Surface& out,int y,const String& text,bool notice){
+  constexpr uint16_t muteBg=0xC000;
+  constexpr int muteX=166,muteW=70;
+  const uint16_t bg=notice?PANEL:BG;
+  out.fillRect(0,y,240,23,bg);
+  out.drawFastHLine(0,y+1,240,PANEL);
+  out.setTextColor(notice?WHITE:DIM,bg);
+  String left=text;
+  const int maxWidth=(muted?muteX-8:175);
+  while(left.length()&&out.textWidth(left,2)>maxWidth)left.remove(left.length()-1);
+  out.drawString(left,4,y+5,2);
+  if(muted){
+    out.fillRoundRect(muteX,y+3,muteW,18,3,muteBg);
+    out.setTextColor(WHITE,muteBg);
+    out.drawCentreString("MUTED",muteX+muteW/2,y+4,2);
+  }else{
+    out.setTextColor(WHITE,bg);
+    out.drawRightString(volumeText(),235,y+5,2);
+  }
+}
 void renderHome(){
   uint16_t col=ACCENTS[s.mode];bool demo=s.demo; const bool live=micReady.load(); // explicit demo label even if a mic is connected
   menuValid=false;
@@ -1283,9 +1305,9 @@ void renderHome(){
   bool notice=messageUntil&&(int32_t)(messageUntil-millis())>0;
   String fkey=footer+"|"+volumeText()+"|"+(notice?message:String());
   if(!homeValid||fkey!=lastFooter){lastFooter=fkey;
-    if(plotOK){plot.fillSprite(notice?PANEL:BG);plot.drawFastHLine(0,1,240,PANEL);plot.setTextColor(WHITE,notice?PANEL:BG);
-      if(notice){String msg=message;while(msg.length()&&plot.textWidth(msg,2)>175)msg.remove(msg.length()-1);plot.drawString(msg,4,6,2);plot.drawRightString(volumeText(),235,5,2);}else{plot.setTextColor(DIM,BG);plot.drawString(footer,4,5,2);plot.setTextColor(WHITE,BG);plot.drawRightString(volumeText(),235,5,2);}pushBand(112,23);
-    }else{lcd.fillRect(0,112,240,23,BG);lineText(footer,4,117,DIM);rightText(volumeText(),235,117,WHITE);}
+    const String& left=notice?message:footer;
+    if(plotOK){drawHomeFooter(plot,0,left,notice);pushBand(112,23);}
+    else drawHomeFooter(lcd,112,left,notice);
   }
   homeValid=true;
 }

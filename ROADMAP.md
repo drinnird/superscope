@@ -1,4 +1,4 @@
-> **Current release v0.2.5:** [Release notes](RELEASE-v0.2.5.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Persistent Low/Medium/High visualization resolution, schema 5 (43 settings), fixed-scale approximately time-aligned pulmonary graphs and standard capture/performance diagnostics. Automatic GitHub releases and Windows flasher retained. Earlier instructions are historical if conflicting.
+> **Current release v0.2.6:** [Release notes](RELEASE-v0.2.6.md) and [physical MEMS bench checklist](MEMS-BENCH.md). High-contrast persistent MUTED footer badge; v0.2.5 visualization and diagnostics retained. Schema 5 (43 settings), automatic releases and existing flasher unchanged. Earlier instructions are historical if conflicting.
 
 # Superscope v0.2.1 — acoustic analysis expansion
 
