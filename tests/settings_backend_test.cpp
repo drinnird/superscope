@@ -45,6 +45,8 @@ int main(){
  assert(!b.observe(x));
  Edit popup{"volume_popup",0};assert(b.propose(b.rev,&popup,1,x)==Result::Ok);materialize(x,s,muted);assert(!s.volumePopup&&capture(s,muted,true).value[find("volume_popup")]==0);
  assert(schema[find("volume_popup")].persistent&& !schema[find("mute")].persistent);
- assert(count==42);
- puts("Settings backend: all tests passed (42 fields)");
+ Edit resolution{"visual_resolution",2};assert(b.propose(b.rev,&resolution,1,x)==Result::Ok);materialize(x,s,muted);assert(s.visualResolution==2);
+ resolution.value=3;assert(b.propose(b.rev,&resolution,1,x)==Result::Invalid);
+ assert(Settings{}.visualResolution==1&&count==43);
+ puts("Settings backend: all tests passed (43 fields)");
 }

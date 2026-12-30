@@ -1,3 +1,9 @@
+# Superscope v0.1.9 — efficiency and architecture audit
+
+Current instructions: [RELEASE-v0.1.9.md](RELEASE-v0.1.9.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+
+## Historical documentation
+
 > **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
 
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
@@ -91,3 +97,22 @@ Reviewed ESP-IDF 4.4.7 AVRCP API (https://docs.espressif.com/projects/esp-idf/en
 ## Checkpoint I — coalescing
 
 Retain the pinned [Espressif AVRCP API](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/bluetooth/esp_avrc.html), one outstanding command, and the separate requested/confirmed state. The 120/350/180 ms scheduling constants are original engineering choices, not Bluetooth requirements or a clinically validated setting. No external source imported. Sink-side transients require hardware comparison.
+
+
+## v0.2.0 acoustic analysis
+See RELEASE-v0.2.0.md for reviewed sources, original DSP design choices, limitations and validation gates. No GPL code copied; no dataset claims from synthetic tests.
+
+
+## v0.2.1 — portable annotation replay
+
+CirCor heart sound dataset: https://physionet.org/content/circor-heart-sound/1.0.3/ ; ICBHI cycle annotations: https://bhichallenge.med.auth.gr/ . The host-only replay uses the exact firmware extractor and engine, with explicit mono WAV conversion and annotation-based coverage/error scoring. Only synthetic annotation interoperability is verified. Actual dataset downloads unavailable; no clinical performance claim. Archive replay utilities separately after DSP source completion per owner instruction.
+
+### v0.2.2 respiratory acoustic candidates
+- Reichert et al., *Analysis of Respiratory Sounds: State of the Art* (2008), https://pmc.ncbi.nlm.nih.gov/articles/PMC2990233/ : continuous periodic sounds and brief discontinuous sounds; use temporal persistence and spectral/periodicity features together, not energy alone.
+- Pramono et al., *Automatic adventitious respiratory sound analysis: A systematic review* (2017), https://doi.org/10.1371/journal.pone.0177926 : diverse feature extraction and classification methods, variable definitions and validation requirements.
+- Implementation is a compact original heuristic, not a reproduction of a validated classifier. No external dependency. Tone correlation uses decimated band-limited samples; transient detection uses within-frame energy concentration. Neither identifies pathology, and the fixed thresholds must be validated using ICBHI and actual device recordings.
+
+### v0.2.3 phase and visualization references
+- Springer DB, Tarassenko L, Clifford GD. Logistic Regression-HSMM-based Heart Sound Segmentation. IEEE TBME 2016; PhysioNet software reference https://physionet.org/content/hss/1.0/ . Duration constraints and four ordered states informed original conservative folded-template implementation; GPL MATLAB code not incorporated. Not a trained HSMM, not a validated classifier.
+- Espressif ESP-DSP FFT example https://github.com/espressif/esp-dsp/blob/master/examples/fft/README.md : windowing, bounded transforms and measuring execution time. Retain existing portable Hann FFT rather than add a dependency; target measurement pending.
+- ICBHI 2017 respiratory dataset https://bhichallenge.med.auth.gr/ICBHI_2017_Challenge : respiratory cycle annotations support future rate/event validation; airflow direction requires additional independent phase labels. Do not derive inspiratory/expiratory identity solely from amplitude.

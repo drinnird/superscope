@@ -1,0 +1,17 @@
+# Superscope v0.2.2 - pre-MEMS DSP detection
+
+## Changes
+- Pulmonary tonal candidates: 20 ms frames; bandpass 100-2500 Hz, additional 2200 Hz low-pass for the 7350 Hz decimated tonal correlation branch. Normalized lag correlation >=0.86 and local peak at lags 4-18; shortest peak near strongest peak. Approximate periodic frequency, not a spectral fundamental guarantee. Five consecutive energy-qualified frames with frequency agreement within 20% trigger one candidate per sustained run. This is a conservative single-tone heuristic, not a wheeze classifier.
+- Pulmonary transient candidates: six 3.33 ms energy bins per 20 ms frame; >=55% of energy in one bin and energy above adaptive floor threshold. Group one or two consecutive marked frames. Discard longer runs and suppress tonal onsets/tails; this intentionally misses overlapping events. Short events spanning bins, quiet crackles, speech and motion can cause errors. T/X on LCD are candidate counts, not diagnoses.
+- Pulmonary/bowel artifact heuristic: reject frames with raw AC RMS >300 PCM units and in-band RMS <12% of raw AC RMS. This detects some strong out-of-band disturbances, not movement or contact itself. Rejected frames break the event state and clear periodicity history; prior completed counts remain. Observation time excludes rejected frames (rolling bowel bins are valid observation time, not wall clock).
+- Cardiac peak-pair spacing now requires both peaks in >=75% of at least four complete cycles. Remains unlabeled; no S1/S2 or systole/diastole claim.
+- Existing 42 settings, listening DSP, microphone pin assignments, optional volume popup and mute behavior preserved. No new dependencies. No Android app.
+
+## Verification
+Run `sh test.sh` (retained during development). `TEST-RESULTS.txt` contains actual host output. Additional C++11 optimized analysis test passes. Synthetic signals recovered both injected tones and two brief transients, rejected a short tone and 40 strong out-of-band frames during the bowel interference fixture, and retained the previous rates and cardiac peak timing. Host state sizes: extractor 716 B, queue 1544 B, engine 2604 B (4864 B total, excludes stack and other firmware). ESP32 timing, memory use and actual acquisition are unverified. No real annotated patient recordings tested in this revision. Clinical accuracy and sensitivity/specificity unknown.
+
+## Release and hardware testing
+Upload complete source to main, including .github. Existing automatic release builds and publishes firmware and Windows flasher on success; use existing flasher to program once GitHub succeeds. Mic remains OFF by default; use existing wiring (3.3V/GND/CLK GPIO26/DATA GPIO25/SEL GND). Enable mic, reboot, disable demo and test melody, choose pulmonary mode; observe T/X EST and serial counters. Start with off-ear listening and known bench signals. Compare raw recordings with annotations, including quiet breaths, multiple tones, rubbing, speech and movement. Check missed samples, heap, stack and CPU timing before treating algorithms as reliable. Research prototype only, not for clinical use.
+
+## Remaining
+S1/S2 segmentation, respiratory phase labeling, broader artifact rejection, integrated waveform/spectrum, annotated evaluation and final efficiency audit remain open. Synthetic verification gates and tests intentionally retained until pre-MEMS DSP implementation completion; afterwards archive separately as requested while preserving runtime protection and normal release workflow.

@@ -1,3 +1,19 @@
+> **Current release v0.2.5:** [Release notes](RELEASE-v0.2.5.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Persistent Low/Medium/High visualization resolution, schema 5 (43 settings), fixed-scale approximately time-aligned pulmonary graphs and standard capture/performance diagnostics. Automatic GitHub releases and Windows flasher retained. Earlier instructions are historical if conflicting.
+
+# Superscope v0.2.1 — acoustic analysis expansion
+
+Current instructions: [RELEASE-v0.2.1.md](RELEASE-v0.2.1.md). Adds vascular periodicity, unlabeled cardiac peak spacings, rolling bowel candidate counts and offline annotated WAV replay. Automatic GitHub releases and Windows flasher retained. Synthetic tests and their CI steps stay until pre-MEMS DSP implementation is complete, then archive them outside the lean firmware tree; retain runtime safety and integrity checks. Physical MEMS and real dataset validation pending. Earlier release/checkpoint instructions below are historical.
+
+# Superscope v0.2.0 — initial live acoustic analysis
+
+Current instructions: [RELEASE-v0.2.0.md](RELEASE-v0.2.0.md). Standard firmware now includes cardiac/respiratory periodicity estimates and bowel candidate counts from raw microphone PCM, with fixed analysis bands and bounded features. Synthetic testing only; no clinical validation. Automatic main-branch releases and the existing flasher remain unchanged. The mic remains OFF by default.
+
+# Superscope v0.1.9 — efficiency and architecture audit
+
+Current instructions: [RELEASE-v0.1.9.md](RELEASE-v0.1.9.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+
+## Historical documentation
+
 > **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
 
 > **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
@@ -18,7 +34,7 @@ Version numbers are proposed milestones, not delivery dates. Advance only after 
 | 0.2.x - recording stream | Raw/filtered PCM taps, 24 kHz mono proposal, negotiated format, bounded RAM queue, sample indices and gap reporting | Known waveform and drop detection; simultaneous A2DP/SPP stress; no permanent ESP32 audio files |
 | 0.3.0 - real visualization | FFT waterfall, calibrated relative dBFS, pre-gain signal-quality flags and advisory acoustic contact estimation, real waveform and configurable display windows, distinguish demo from live | FFT peaks and transient behavior verified against known signals and respiratory recordings; measurements suppressed on invalid input; acceptable memory/CPU headroom while streaming |
 | 0.4.0 - cardiac analysis | Acoustic rate estimate, interval trend, PCG envelope, experimental S1/S2 segmentation and systole/diastole markers | Rate errors, missed/double beats and uncertainty evaluated against annotated recordings and simulator; no displayed rate when signal unreliable |
-| 0.5.0 - pulmonary analysis | Breath cycle envelope, experimental respiratory rate, relative intensity comparison between matched sites, tonal/transient visualization for wheezes and crackles; preserve stridor, grunting and low-frequency content | Annotated recordings and matched-site bench tests; no automated diagnosis of diminished/absent sounds or airway obstruction; no noise suppression that erases important transients |
+| 0.5.0 - pulmonary analysis | Breath cycle envelope, experimental respiratory rate, tonal/transient visualization for wheezes and crackles; preserve stridor, grunting and low-frequency content | Annotated recordings and respiratory bench tests; no automated diagnosis of diminished/absent sounds or airway obstruction; no noise suppression that erases important transients |
 | 0.6.0 - bowel and vascular analysis | Observation timer, candidate acoustic event count, quadrant labels, activity timeline; vascular envelope, pulsatile acoustic rate and spectral display | Evaluate event counting vs noise and movement; no labels of bowel motility, stenosis or blood flow velocity |
 | 0.7.0 - portable device reliability | Battery voltage and calibrated battery estimate, low-battery behavior, display dimming, safe sleep/wake, reconnect stress tests, memory/CPU/latency optimization; mechanical integration and cleaning considerations | Extended streaming tests, predictable restart behavior, electrical/acoustic bench safety checks |
 | 0.8.0+ - optional research features | Optional conservative noise reduction, candidate murmur/wheeze/crackle recognition with independent held-out datasets; optional AGC (OFF by default, independent per mode); no Wi-Fi activation | Quantify false positives/negatives, compare raw vs processed sound, test privacy and security; no patient use or diagnostic claims without appropriate validation |
@@ -89,3 +105,21 @@ Owner reports substantially louder volume and audible cutoff artifacts during he
 ## Checkpoint I — owner feedback
 
 Owner reports louder playback and reduced, quieter but occasional pops after H. I adds popup preference, explicit startup mute reset and all-boot release guard, and AVRCP edit batching. Retest off-ear at modest volume with the same earbuds and compare Native versus Software. Pending target compilation and acoustic validation; the remaining roadmap is unchanged.
+
+### v0.2.2 detection progress
+- Pulmonary sustained tonal and brief transient candidates, serial/replay counters and compact live display counters: initial source implemented.
+- Bowel and pulmonary strong out-of-band interference rejection: initial heuristic, does not distinguish movement from other interference.
+- Cardiac paired-peak recurrence criterion: implemented; S1/S2 identification still pending.
+- Next: annotated cardiac and respiratory evaluation, phase segmentation with uncertain results withheld, event-level false-positive tests, waveform/spectrum integration and target CPU/stack measurements.
+- Preserve host tests until pre-MEMS DSP completion; then archive the synthetic test/bench tooling separately and remove the requested synthetic CI gates. Preserve runtime integrity checks and original automatic release/flasher contract.
+
+### v0.2.3 — phase templates, quality and standard visualization
+- Cardiac four-part acoustic phase candidates and respiratory active/quiet or two-lobe acoustic segmentation implemented. Identity and direction remain unvalidated, no I:E claim. Quality reasons across all modes and stale/epoch-safe waveform and FFT integrated into standard firmware. Synthetic tests passed; see RELEASE-v0.2.3.md.
+- Remaining pre-MEMS DSP: further artifact detection, optional AGC/advanced noise processing if appropriate before hardware, final resource audit and separate validation archive. Preserve tests until implementation complete; then archive synthetic/bench tooling and remove requested synthetic CI gates, not runtime safety checks. Real annotation validation and target compilation remain outstanding.
+
+### v0.2.4 - pulmonary display refinement (owner decision)
+- Retain visualization of the intensity of respiratory acoustic lobes on fixed, non-normalizing axes. Use a live 11-second RMS envelope (-90 to 0 dBFS, fixed 100 ms columns, independent of gain) and fixed spectral colors. Remove ACT/Q, A/B duration and direction indicators from the LCD. Internal phase estimation retained for development validation; no airflow direction or I:E measurements. Relative pulmonary intensity comparison between sites is excluded from the roadmap. Other modes retain their existing waveform display behavior.
+
+### v0.2.5 — visualization and physical bench preparation
+- Global rendering resolution available in all modes. Fixed 11-second shared time grid for pulmonary spectrum and pre-gain RMS envelope, resolution limited by actual LCD geometry and FFT bins. Standard capture/performance logs enabled. See MEMS-BENCH.md.
+- Next gate: target build and physical microphone/acoustic verification, resource measurements, then refine thresholds and advanced DSP (optional AGC/noise reduction). Synthetic tests remain until DSP implementation is complete.

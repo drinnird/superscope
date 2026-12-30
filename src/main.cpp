@@ -24,26 +24,27 @@
 #include <freertos/queue.h>
 #include <atomic>
 #include <vector>
+#include <utility>
+#include <new>
 #include "config.h"
 #include "logic.h"
 #include "settings_backend.h"
-#ifdef SUPERSCOPE_MIC_LAB
+#include "settings_store.h"
 #include "mic_pipeline.h"
-#ifdef SUPERSCOPE_SPECTRUM_LAB
+#include "acoustic_analysis.h"
 #include "live_spectrum.h"
-#endif
+#include "live_visual.h"
+#ifdef SUPERSCOPE_MIC_LAB
 #ifdef SUPERSCOPE_RECORD_LAB
 #include "record_stream.h"
 #endif
 #endif
 #ifdef SUPERSCOPE_COMPANION_LAB
 #include "companion_usb_lab.h"
-#include "companion_spp_inbox.h" // callback boundary
 #ifdef SUPERSCOPE_SPP_LAB
 #include "companion_spp_lab.h"
 ssapi::SppLab sppLab;
 #endif
-#include <esp_system.h>
 #endif
 
 // This firmware is a bench prototype, NOT a clinical instrument.
@@ -53,6 +54,7 @@ Preferences prefs;
 constexpr uint16_t BG=0x08A3, PANEL=0x1948, DIM=0x8C71, WHITE=0xFFFF;
 const uint16_t ACCENTS[]={0xF410,0x65DF,0xFE08,0xBD5F,0x6E96};
 Settings s;
+SettingsStore settingsStore;
 sscontrol::Backend companionSettings;
 uint8_t saved[6]={}; String savedName; bool hasSaved=false;
 uint32_t saveAt=0;
@@ -63,23 +65,15 @@ int shutdownPhase=0;
 void startPowerWarning();
 bool dirty=true, muted=DEFAULT_USER_MUTE, buttonsResetRequested=false;
 void saveNow(){
-  prefs.putBool("bt",s.bt);prefs.putBool("reconn",s.reconnect);prefs.putBool("scanboot",s.scanBoot);
-  prefs.putBool("chime",s.chime);prefs.putBool("rechime",s.reconnectChime);
-  prefs.putBool("all",s.allDevices);prefs.putBool("demo",s.demo);prefs.putBool("mic",s.mic);
-  prefs.putBool("wide",s.wide);prefs.putBool("reverse",s.reverse);prefs.putBool("invert",s.inverted);
-  prefs.putInt("scansec",s.scanSec);prefs.putInt("retryv2",s.retries);prefs.putInt("bright",s.brightness);
-  prefs.putInt("mode",s.mode);prefs.putInt("ceiling",s.ceiling);
-  prefs.putInt("volpct",s.volume);prefs.putInt("notifpct",s.notification);
-  prefs.putBool("volpopup",s.volumePopup);
-  prefs.putInt("volmethod",s.volumeMethod);prefs.putInt("volcurve",s.volumeCurve);
-  prefs.putBytes("gain",s.gain,sizeof(s.gain));prefs.putBytes("low",s.low,sizeof(s.low));prefs.putBytes("high",s.high,sizeof(s.high));
-  prefs.putBool("autooff",s.autoOff);prefs.putBool("pwbeep",s.powerBeeps);prefs.putBool("wakereconn",s.wakeReconnect);prefs.putInt("idlemin",s.idleMinutes);
-  saveAt=0;
+  const bool ok=settingsStore.save(prefs,s);
+  if(!ok)Serial.println("[NVS] settings save incomplete; retry scheduled");
+  saveAt=ok?0:millis()+1500;
 }
 void changed(){saveAt=millis()+1500;dirty=true;}
 void load(){
   muted=DEFAULT_USER_MUTE; // session only, never restored from NVS
   s.volumePopup=prefs.getBool("volpopup",true);
+  s.visualResolution=constrain(prefs.getInt("visres",1),0,2);
   s.bt=prefs.getBool("bt",true);s.reconnect=prefs.getBool("reconn",true);s.scanBoot=prefs.getBool("scanboot",true);
   s.chime=prefs.getBool("chime",true);s.reconnectChime=prefs.getBool("rechime",true);
   s.allDevices=prefs.getBool("all",true);s.demo=prefs.getBool("demo",true);s.mic=prefs.getBool("mic",MIC_ENABLED_DEFAULT);
@@ -112,7 +106,7 @@ StreamBufferHandle_t audioBuf=nullptr;
 std::atomic<bool> micReady{false};
 bool micInstalled=false; // main task owns I2S lifecycle in every build
 std::atomic<bool> micRunning{false}, streamActive{false}, audioMuted{true}, flushAudio{true};
-std::atomic<int> cfgLow{20},cfgHigh{800},cfgGain{0},cfgVolume{20},cfgNotification{30},inputDb{-99};
+std::atomic<int> cfgNotification{30},inputDb{-99};
 std::atomic<uint32_t> underflows{0},overflows{0},clipCount{0},limiterCount{0};
 uint32_t limiterLast=0,limiterAt=0;bool limiterRecent=false;
 std::atomic<int> micError{0};
@@ -128,49 +122,44 @@ AudioTestLoop audioTest; // exclusively owned by the A2DP callback
 // Callback owns its playback cursor; control thread only requests a new chime.
 uint32_t chimeSeen=0; unsigned chimeFrame=0; bool chimePlaying=false;
 portMUX_TYPE samplesMux=portMUX_INITIALIZER_UNLOCKED;
-int16_t wave[240]={}; unsigned wavePos=0;
-#ifdef SUPERSCOPE_MIC_LAB
+ssvisual::WaveHistory liveWave; // protected by samplesMux
+std::atomic<uint32_t> visualToken{ssvisual::Off};
+ssvisual::SpectrumMailbox spectrumMailbox;
 static_assert(SAMPLE_RATE==ssmic::Rate,"Mic pipeline and A2DP rate must agree");
 std::atomic<uint32_t> micProfile{ssmic::pack({20,800,0})};
 QueueHandle_t micEvents=nullptr;
-#ifdef SUPERSCOPE_SPECTRUM_LAB
+// Only the capture task writes features; main loop owns all estimates and UI.
+ssanalysis::FrameQueue analysisQueue;
+ssanalysis::Engine analysisEngine;
+ssvisual::BreathHistory breathHistory;
+std::atomic<uint32_t> analysisToken{ssanalysis::Off};
+std::atomic<uint32_t> analysisFaults{0};
+void serviceAnalysis(uint32_t now){
+  static uint32_t token=ssanalysis::Off,checkedFaults=0,lastEval=0,lastLog=0,evalUs=0;
+  unsigned mode=(s.mic&&micReady&&!s.demo&&!audioTestEnabled&&!sleeping&&!powerTimer.warning&&s.mode<5)?unsigned(s.mode):unsigned(ssanalysis::Off);
+  uint32_t faults=analysisFaults.load();
+  if(mode!=(token&7u)||faults!=checkedFaults){token=((token+8u)&~7u)|mode;analysisToken=token;analysisEngine.reset(token,faults!=checkedFaults?ssanalysis::Invalid:ssanalysis::Waiting);breathHistory.clear(token);checkedFaults=faults;lastEval=now;}
+  ssanalysis::Frame f;
+  for(unsigned i=0;i<64&&analysisQueue.pop(f);++i){
+    analysisEngine.ingest(f);
+    if(mode==ssanalysis::Pulmonary&&f.epoch==token)breathHistory.feed(f.epoch,f.index,f.at,f.energy,f.valid&&!f.artifact);
+  }
+  breathHistory.expire(now);
+  analysisEngine.expire(now);
+  if(mode!=ssanalysis::Off&&now-lastEval>=1000){lastEval=now;uint32_t start=micros();analysisEngine.evaluate();evalUs=micros()-start;}
+  if(mode!=ssanalysis::Off&&now-lastLog>=1000){lastLog=now;auto r=analysisEngine.get();Serial.printf("[ANALYSIS] mode=%u status=%u rate=%u candidates=%u seconds=%u periodicity=%.2f rolling=%u rolling_s=%u mean_event_ms=%u pair_ms=%u/%u tonal=%u transient=%u artifact_frames=%u quality=%u coverage=%u phase=%u phase_ms=%u/%u/%u/%u support=%u eval_us=%lu heap=%u\n",mode,unsigned(r.status),r.rate,r.events,r.seconds,r.periodicity,r.rollingEvents,r.rollingSeconds,r.meanEventMs,r.shortIntervalMs,r.longIntervalMs,r.tonalEvents,r.transientEvents,r.artifactFrames,unsigned(r.quality),r.coverage,unsigned(r.phase.kind),unsigned(r.phase.ms[0]),unsigned(r.phase.ms[1]),unsigned(r.phase.ms[2]),unsigned(r.phase.ms[3]),unsigned(r.phase.support),(unsigned long)evalUs,unsigned(ESP.getFreeHeap()));}
+}
+// Main-loop-owned FFT scratch: allocate once on first live spectrum use.
 static_assert(ssspectrum::Rate==SAMPLE_RATE,"Spectrum sample rate mismatch");
-ssspectrum::FFT spectrumFFT;
-int16_t spectrumInput[ssspectrum::N];
-unsigned spectrumFill=0; // producer only
-std::atomic<bool> spectrumReady{false};
-std::atomic<uint32_t> spectrumEpoch{0};
-uint32_t spectrumFrameEpoch=0,spectrumFrameAt=0; // published with ready flag
-uint8_t spectrumHistory[56][ssspectrum::Bands]={};
-unsigned spectrumPos=0,spectrumTop=0;
-uint32_t spectrumAt=0,spectrumComputed=0,spectrumSeenEpoch=0;
-bool spectrumValid=false,spectrumClipped=false;
-void spectrumFault(){++spectrumEpoch;spectrumFill=0;}
-void spectrumCapture(const int16_t* input,unsigned n){
-  if(spectrumReady.load(std::memory_order_acquire))return;
-  unsigned count=std::min(n,ssspectrum::N-spectrumFill);
-  memcpy(spectrumInput+spectrumFill,input,count*sizeof(int16_t));spectrumFill+=count;
-  if(spectrumFill==ssspectrum::N){spectrumFrameEpoch=spectrumEpoch.load();spectrumFrameAt=millis();spectrumFill=0;spectrumReady.store(true,std::memory_order_release);}
-}
-void serviceSpectrum(uint32_t now){
-  unsigned top=s.mode==3?1500:4000;
-  if(top!=spectrumTop){memset(spectrumHistory,0,sizeof spectrumHistory);spectrumPos=0;spectrumTop=top;spectrumValid=false;}
-  if(spectrumSeenEpoch!=spectrumEpoch.load()||!micReady||s.demo||now-spectrumAt>500){spectrumValid=false;memset(spectrumHistory,0,sizeof spectrumHistory);spectrumPos=0;spectrumSeenEpoch=spectrumEpoch.load();}
-  if(now-spectrumComputed<150||!spectrumReady.load(std::memory_order_acquire))return;
-  spectrumComputed=now;
-  uint32_t epoch=spectrumFrameEpoch,frameAt=spectrumFrameAt;
-  uint32_t t=micros();auto r=spectrumFFT.analyze(spectrumInput,top);uint32_t elapsed=micros()-t;
-  spectrumReady.store(false,std::memory_order_release);
-  if(!micReady||s.demo||epoch!=spectrumEpoch.load()||uint32_t(millis()-frameAt)>500||!r.varying){spectrumValid=false;memset(spectrumHistory,0,sizeof spectrumHistory);spectrumPos=0;return;}
-  for(unsigned i=0;i<ssspectrum::Bands;++i)spectrumHistory[spectrumPos][i]=uint8_t(std::max(0.f,std::min(255.f,(r.db[i]+90.f)*255.f/90.f)));
-  spectrumPos=(spectrumPos+1)%56;spectrumAt=frameAt;spectrumSeenEpoch=epoch;spectrumValid=true;spectrumClipped=r.clipped;
-  static uint32_t logAt=0;if(now-logAt>=1000){logAt=now;Serial.printf("[FFT] peak=%u Hz range=%u Hz cpu=%lu us heap=%u clip=%d\n",r.peakHz,top,(unsigned long)elapsed,(unsigned)ESP.getFreeHeap(),r.clipped);}
-}
-#endif
+ssspectrum::FFT* spectrumFFT=nullptr;
+bool spectrumAllocFailed=false;
+ssvisual::Waterfall spectrumHistory;
+
 struct MicWindow {
   uint32_t duration=0,samples=0,zeros=0,clips=0,limited=0,empty=0,errors=0,malformed=0,rxOverflow=0,dmaError=0,queueFull=0;
   int minimum=32767,maximum=-32768,lastError=0,dbfs=-99;
-  double sumSquares=0;
+  float sumSquares=0;
+  uint32_t processingUs=0,maxProcessingUs=0,blocks=0,stackHwm=0;
 };
 #ifdef SUPERSCOPE_RECORD_LAB
 // Only this separate USB lab build exposes raw PCM. Never enabled by default.
@@ -238,14 +227,19 @@ void serviceRecordLab(uint32_t now){
 #endif
 portMUX_TYPE micMux=portMUX_INITIALIZER_UNLOCKED;
 MicWindow micPublished; uint32_t micWindowSeq=0;
-void serviceMicLab(){
+void serviceMicMetrics(){
   static uint32_t seen=0;MicWindow w;uint32_t seq;
   portENTER_CRITICAL(&micMux);seq=micWindowSeq;w=micPublished;portEXIT_CRITICAL(&micMux);
   if(seq==seen)return;seen=seq;
+#ifdef SUPERSCOPE_MIC_LAB
   Serial.printf("[MIC %lu] samples=%lu window=%lu ms rate=%lu/s signal=%s min=%d max=%d dBFS=%d clips=%lu limited=%lu empty=%lu readErr=%lu lastErr=%d malformed=%lu rxOvf=%lu dmaErr=%lu evtFull=%lu audioOver=%lu audioUnder=%lu heap=%u\n",
     (unsigned long)millis(),(unsigned long)w.samples,(unsigned long)w.duration,(unsigned long)(w.duration?uint64_t(w.samples)*1000/w.duration:0),ssmic::signalHint(w.samples,w.zeros,w.minimum,w.maximum),w.samples?w.minimum:0,w.samples?w.maximum:0,w.dbfs,(unsigned long)w.clips,(unsigned long)w.limited,(unsigned long)w.empty,(unsigned long)w.errors,w.lastError,(unsigned long)w.malformed,(unsigned long)w.rxOverflow,(unsigned long)w.dmaError,(unsigned long)w.queueFull,(unsigned long)overflows.load(),(unsigned long)underflows.load(),(unsigned)ESP.getFreeHeap());
-}
+#else
+  Serial.printf("[MIC %lu] samples=%lu window=%lu ms rate=%lu/s dBFS=%d clips=%lu limited=%lu empty=%lu readErr=%lu lastErr=%d malformed=%lu rxOvf=%lu dmaErr=%lu evtFull=%lu audioOver=%lu audioUnder=%lu heap=%u\n",
+    (unsigned long)millis(),(unsigned long)w.samples,(unsigned long)w.duration,(unsigned long)(w.duration?uint64_t(w.samples)*1000/w.duration:0),w.dbfs,(unsigned long)w.clips,(unsigned long)w.limited,(unsigned long)w.empty,(unsigned long)w.errors,w.lastError,(unsigned long)w.malformed,(unsigned long)w.rxOverflow,(unsigned long)w.dmaError,(unsigned long)w.queueFull,(unsigned long)overflows.load(),(unsigned long)underflows.load(),(unsigned)ESP.getFreeHeap());
 #endif
+  Serial.printf("[PERF] capture_work_avg_us=%lu max_us=%lu blocks=%lu stack_hwm=%lu min_heap=%u\n",(unsigned long)(w.blocks?w.processingUs/w.blocks:0),(unsigned long)w.maxProcessingUs,(unsigned long)w.blocks,(unsigned long)w.stackHwm,unsigned(ESP.getMinFreeHeap()));
+}
 struct MicPins {
   static constexpr gpio_num_t clock=static_cast<gpio_num_t>(PIN_PDM_CLK);
   static constexpr gpio_num_t data=static_cast<gpio_num_t>(PIN_PDM_DATA);
@@ -263,116 +257,101 @@ void uninstallMic(){
   if(!micInstalled||micRunning)return;
   esp_err_t rc=i2s_driver_uninstall(I2S_NUM_0);
   Serial.printf("[MIC-POWER] I2S uninstall: %s\n",esp_err_to_name(rc));
-  if(rc==ESP_OK){micInstalled=false;
-#ifdef SUPERSCOPE_MIC_LAB
-    micEvents=nullptr;
-#endif
-  }
+  if(rc==ESP_OK){micInstalled=false;micEvents=nullptr;}
 }
 void syncAudio(){
   if(audioMuted.load()!=muted)flushAudio=true;
-  cfgLow=s.wide?20:s.low[s.mode];cfgHigh=s.wide?8000:s.high[s.mode];cfgGain=s.gain[s.mode];cfgVolume=s.volume;cfgNotification=s.notification;audioMuted=muted;
-#ifdef SUPERSCOPE_MIC_LAB
+  cfgNotification=s.notification;audioMuted=muted;
   micProfile=ssmic::pack({unsigned(s.wide?20:s.low[s.mode]),unsigned(s.wide?8000:s.high[s.mode]),unsigned(s.gain[s.mode])});
-#endif
 }
-#ifdef SUPERSCOPE_MIC_LAB
+// One capture task for every configuration; expensive bench diagnostics compile out.
 void audioTask(void*){
   int16_t in[ssmic::BlockSamples],out[ssmic::BlockSamples*2];
-  ssmic::Pipeline pipeline;ssmic::BlockStats block;
+#ifdef SUPERSCOPE_MIC_LAB
+  ssmic::Pipeline pipeline;
+#else
+  ssmic::StandardPipeline pipeline;
+#endif
+  MicWindow window;uint32_t windowAt=millis();
+  ssmic::BlockStats block;
+  ssanalysis::Extractor analysisExtract;
   ssmicpower::Warmup warmup(SAMPLE_RATE);
-  MicWindow window;uint32_t windowAt=millis();unsigned dec=0;int16_t peak=0;
+  uint32_t captureVisualToken=ssvisual::Off;
+  ssvisual::PeakReducer peaks;
   while(!stopMicRequested){
-bool captureFault=false;
 #ifdef SUPERSCOPE_RECORD_LAB
     const uint32_t recGen=recordGeneration.load();
 #endif
-    size_t n=0;esp_err_t rc=i2s_read(I2S_NUM_0,in,sizeof(in),&n,pdMS_TO_TICKS(30));
+    size_t n=0;const esp_err_t rc=i2s_read(I2S_NUM_0,in,sizeof(in),&n,pdMS_TO_TICKS(30));
+    const uint32_t workStart=micros();
+    bool captureFault=false;
     if(micEvents){
-      if(uxQueueSpacesAvailable(micEvents)==0){++window.queueFull;
-        captureFault=true;
+      if(uxQueueSpacesAvailable(micEvents)==0){captureFault=true;
+        ++window.queueFull;
       }
-      i2s_event_t e;for(unsigned i=0;i<16&&xQueueReceive(micEvents,&e,0)==pdTRUE;++i){
-        if(e.type==I2S_EVENT_RX_Q_OVF)++window.rxOverflow;
-        else if(e.type==I2S_EVENT_DMA_ERROR)++window.dmaError;
-        if(e.type==I2S_EVENT_RX_Q_OVF||e.type==I2S_EVENT_DMA_ERROR)captureFault=true;
+      i2s_event_t e;
+      for(unsigned i=0;i<16&&xQueueReceive(micEvents,&e,0)==pdTRUE;++i){
+        if(e.type==I2S_EVENT_RX_Q_OVF||e.type==I2S_EVENT_DMA_ERROR){captureFault=true;
+          if(e.type==I2S_EVENT_RX_Q_OVF)++window.rxOverflow;else ++window.dmaError;
+        }
       }
     }
-#ifdef SUPERSCOPE_SPECTRUM_LAB
-    if(captureFault||rc!=ESP_OK||!n||n>sizeof(in)||(n%sizeof(int16_t)))spectrumFault();
-#endif
-#ifdef SUPERSCOPE_RECORD_LAB
-    if(captureFault||rc!=ESP_OK||!n||n>sizeof(in)||(n%sizeof(int16_t)))recordCapture(recGen,nullptr,0,true);
-#endif
-    if(rc!=ESP_OK){micReady=false;flushAudio=true;++window.errors;window.lastError=rc;vTaskDelay(1);}
-    else if(!n){micReady=false;flushAudio=true;++window.empty;vTaskDelay(1);}
-    else if(captureFault){micReady=false;flushAudio=true;vTaskDelay(1);}
-    else if(n<=sizeof(in)&&!(n%sizeof(int16_t))&&warmup.discard(n/sizeof(int16_t))) {windowAt=millis();window=MicWindow{};continue;}
-    else if(n>sizeof(in)||(n%sizeof(int16_t))||!pipeline.process(in,n/sizeof(int16_t),out,ssmic::unpack(micProfile.load()),block)){++window.malformed;micReady=false;
+    const bool malformed=n>sizeof(in)||(n%sizeof(int16_t));
+    const bool validRead=rc==ESP_OK&&n&&!malformed&&!captureFault;
+    if(validRead&&warmup.discard(n/sizeof(int16_t))){
+      windowAt=millis();window=MicWindow{};
+      continue;
+    }
+    if(!validRead||!pipeline.process(in,n/sizeof(int16_t),out,ssmic::unpack(micProfile.load()),block)){
+      micReady=false;flushAudio=true;inputDb=-99;++analysisFaults;
+      if(rc!=ESP_OK){++window.errors;window.lastError=rc;}
+      else if(!n)++window.empty;
+      else if(!captureFault||malformed)++window.malformed;
+      spectrumMailbox.fault();peaks.reset();
+      portENTER_CRITICAL(&samplesMux);liveWave.clear(captureVisualToken);portEXIT_CRITICAL(&samplesMux);
 #ifdef SUPERSCOPE_RECORD_LAB
       recordCapture(recGen,nullptr,0,true);
 #endif
-      vTaskDelay(1);}
-    else {
+      vTaskDelay(1);
+    }else{
       micReady=true;
-#ifdef SUPERSCOPE_SPECTRUM_LAB
-      spectrumCapture(in,block.samples);
-#endif
+      if(!analysisExtract.feed(in,block.samples,analysisToken.load(),millis(),analysisQueue))++analysisFaults;
+      const uint32_t vt=visualToken.load();
+      if(vt!=captureVisualToken){captureVisualToken=vt;peaks.reset();
+        portENTER_CRITICAL(&samplesMux);liveWave.clear(vt);portEXIT_CRITICAL(&samplesMux);}
+      if(ssvisual::isSpectrum(vt))spectrumMailbox.feed(in,block.samples,vt,millis());
+      else if(ssvisual::active(vt)){
+        int16_t reduced[3];unsigned count=peaks.feed(in,block.samples,reduced);
+        if(count){portENTER_CRITICAL(&samplesMux);liveWave.append(reduced,count,millis());portEXIT_CRITICAL(&samplesMux);}
+      }
 #ifdef SUPERSCOPE_RECORD_LAB
-      if(!captureFault)recordCapture(recGen,in,block.samples,false); // raw tap; independent of output branch
+      recordCapture(recGen,in,block.samples,false);
 #endif
-      window.samples+=block.samples;window.zeros+=block.zeros;window.clips+=block.inputClips;window.limited+=block.limited;window.sumSquares+=double(block.rms)*block.rms*block.samples;
-      window.minimum=std::min(window.minimum,int(block.minimum));window.maximum=std::max(window.maximum,int(block.maximum));
-      inputDb=block.dbfs;clipCount+=block.inputClips;limiterCount+=block.limited;
-      for(unsigned i=0;i<block.samples;++i){if(abs(int(in[i]))>abs(int(peak)))peak=in[i];
-        if(++dec>=180){portENTER_CRITICAL(&samplesMux);wave[wavePos++%240]=peak;portEXIT_CRITICAL(&samplesMux);dec=0;peak=0;}}
-      if(streamActive&&!audioMuted&&!audioTestEnabled&&audioBuf){size_t bytes=block.samples*4;
-        if(xStreamBufferSpacesAvailable(audioBuf)<bytes||xStreamBufferSend(audioBuf,out,bytes,0)!=bytes)++overflows;}
+      window.samples+=block.samples;window.clips+=block.inputClips;window.limited+=block.limited;
+      window.sumSquares+=block.rms*block.rms*block.samples;
+#ifdef SUPERSCOPE_MIC_LAB
+      window.zeros+=block.zeros;window.minimum=std::min(window.minimum,int(block.minimum));window.maximum=std::max(window.maximum,int(block.maximum));
+#endif
+      inputDb=block.dbfs;
+      if(block.inputClips)clipCount+=block.inputClips;
+      if(block.limited)limiterCount+=block.limited;
+      if(streamActive&&!audioMuted&&!audioTestEnabled&&audioBuf){
+        const size_t bytes=block.samples*4;
+        if(xStreamBufferSpacesAvailable(audioBuf)<bytes||xStreamBufferSend(audioBuf,out,bytes,0)!=bytes)++overflows;
+      }
     }
-    uint32_t now=millis();if(now-windowAt>=1000){window.duration=now-windowAt;if(!window.samples)inputDb=-99;
-      else window.dbfs=int(std::max(-99.f,20.f*log10f(std::max(float(sqrt(window.sumSquares/window.samples)/32768.),.000011f))));
+    if(validRead){const uint32_t elapsed=micros()-workStart;window.processingUs+=elapsed;window.maxProcessingUs=std::max(window.maxProcessingUs,elapsed);++window.blocks;}
+    const uint32_t now=millis();
+    if(now-windowAt>=1000){window.duration=now-windowAt;if(!window.samples)inputDb=-99;
+      else window.dbfs=int(std::max(-99.f,20.f*log10f(std::max(sqrtf(window.sumSquares/window.samples)/32768.f,.000011f))));
+      window.stackHwm=uxTaskGetStackHighWaterMark(nullptr);
       portENTER_CRITICAL(&micMux);micPublished=window;++micWindowSeq;portEXIT_CRITICAL(&micMux);
       window=MicWindow{};windowAt=now;}
   }
+  spectrumMailbox.fault();
+  portENTER_CRITICAL(&samplesMux);liveWave.clear(captureVisualToken);portEXIT_CRITICAL(&samplesMux);
   micReady=false;micRunning=false;vTaskDelete(nullptr);
 }
-#else
-void audioTask(void*){
-  int16_t in[256],out[512]; Biquad hp,lp; int prevLow=-1,prevHigh=-1;
-  float gain=1,desired=1;int prevGain=-1;unsigned dec=0;int16_t peak=0;
-  ssmicpower::Warmup warmup(SAMPLE_RATE);
-  while(!stopMicRequested){
-    size_t n=0;
-    esp_err_t rc=i2s_read(I2S_NUM_0,in,sizeof(in),&n,pdMS_TO_TICKS(30));
-    if(rc!=ESP_OK || !n||n>sizeof(in)||(n%sizeof(int16_t))){vTaskDelay(1);continue;}
-    if(warmup.discard(n/sizeof(int16_t)))continue;
-    micReady=true;
-    int low=cfgLow.load(),high=cfgHigh.load(),g=cfgGain.load();
-    if(low!=prevLow||high!=prevHigh){hp.configure(SAMPLE_RATE,low,true);lp.configure(SAMPLE_RATE,high,false);prevLow=low;prevHigh=high;}
-    if(g!=prevGain){desired=powf(10,g/20.0f);prevGain=g;}
-    float sq=0;unsigned count=n/2;
-    for(unsigned i=0;i<count;i++){
-      // Analysis uses pre-gain PCM. Listening path has separate filters and gain.
-      int16_t raw=in[i];sq+=(float)raw*raw;if(abs((int)raw)>32000)clipCount++;
-      if(abs((int)raw)>abs((int)peak))peak=raw;
-      if(++dec>=180){portENTER_CRITICAL(&samplesMux);wave[wavePos++%240]=peak;portEXIT_CRITICAL(&samplesMux);dec=0;peak=0;}
-      float x=lp.step(hp.step(raw));gain+=(desired-gain)*0.001f;
-      float amplified=x*gain;if(fabsf(amplified)>8192.0f)limiterCount++;
-      int16_t v=limitedPCM(amplified);out[2*i]=out[2*i+1]=v;
-    }
-    float rms=sqrtf(sq/count)/32768.0f;
-    int db=(int)max(-99.0f,20*log10f(max(rms,0.000011f)));
-    inputDb=db;
-    if(streamActive && !audioMuted && !audioTestEnabled && audioBuf){
-      size_t bytes=count*4;
-      // Avoid partial stereo frames: one writer, one reader, aligned buffer sizes.
-      if(xStreamBufferSpacesAvailable(audioBuf)>=bytes){if(xStreamBufferSend(audioBuf,out,bytes,0)!=bytes)overflows++;}
-      else overflows++;
-    }
-  }
-  micReady=false;micRunning=false;vTaskDelete(nullptr);
-}
-#endif
 bool startMic(){
   if(micInstalled||micRunning)return false;
   micReady=false;stopMicRequested=false;
@@ -382,36 +361,32 @@ bool startMic(){
   // Soldered documents SEL=GND as right channel; verify on the physical breakout.
   c.channel_format=I2S_CHANNEL_FMT_ONLY_RIGHT;c.communication_format=I2S_COMM_FORMAT_STAND_I2S;
   c.intr_alloc_flags=ESP_INTR_FLAG_LEVEL1;c.dma_buf_count=4;c.dma_buf_len=256;c.use_apll=false;
-  #ifdef SUPERSCOPE_MIC_LAB
   Serial.printf("[MIC] I2S0 PDM RX requested fs=%d CLK=%d DATA=%d SEL=LOW/right, DMA=4x256\n",SAMPLE_RATE,PIN_PDM_CLK,PIN_PDM_DATA);
   esp_err_t rc=i2s_driver_install(I2S_NUM_0,&c,16,&micEvents);
   Serial.printf("[MIC] driver install: %s\n",esp_err_to_name(rc));
-#else
-  esp_err_t rc=i2s_driver_install(I2S_NUM_0,&c,0,nullptr);
-#endif
   if(rc!=ESP_OK){micError=rc;micIdlePins();return false;}
   micInstalled=true;
   i2s_pin_config_t pins={};pins.mck_io_num=I2S_PIN_NO_CHANGE;pins.bck_io_num=I2S_PIN_NO_CHANGE;
   pins.ws_io_num=PIN_PDM_CLK;pins.data_out_num=I2S_PIN_NO_CHANGE;pins.data_in_num=PIN_PDM_DATA;
   rc=i2s_set_pin(I2S_NUM_0,&pins);
-  #ifdef SUPERSCOPE_MIC_LAB
   Serial.printf("[MIC] set pins: %s\n",esp_err_to_name(rc));
-#endif
   if(rc==ESP_OK)rc=i2s_set_pdm_rx_down_sample(I2S_NUM_0,I2S_PDM_DSR_8S);
-#ifdef SUPERSCOPE_MIC_LAB
   Serial.printf("[MIC] pin/downsample configuration: %s; expected PDM clock=%lu Hz\n",esp_err_to_name(rc),(unsigned long)SAMPLE_RATE*64);
-#endif
   if(rc!=ESP_OK){micError=rc;uninstallMic();micIdlePins();return false;}
   micRunning=true;
   if(xTaskCreatePinnedToCore(audioTask,"pdm",4096,nullptr,3,nullptr,1)!=pdPASS){micRunning=false;uninstallMic();micIdlePins();micError=-1;return false;}
-  #ifdef SUPERSCOPE_MIC_LAB
   Serial.println("[MIC] capture task started; discarding first 100 ms of PCM; sample arrival does not establish mic presence");
-#endif
-  micRunning=true;return true;
+  return true;
 }
 // Render the source without volume scaling; one final pass handles smooth
 // listening and notification levels. A pending downward AVRCP request no
 // longer discards queued PCM or resets the reference melody.
+void drainAudio(){
+  if(!audioBuf)return;
+  uint8_t trash[256];
+  size_t remaining=xStreamBufferBytesAvailable(audioBuf);
+  while(remaining){const size_t got=xStreamBufferReceive(audioBuf,trash,std::min(remaining,sizeof trash),0);if(!got)break;remaining-=got;}
+}
 int32_t basePCM(uint8_t* data,int32_t len,int target,bool& isAlert){
   if(len==-1){flushAudio=true;return 0;}
   if(len<=0||!data)return 0;
@@ -423,12 +398,12 @@ int32_t basePCM(uint8_t* data,int32_t len,int target,bool& isAlert){
   if(flushing){chimePlaying=false;audioTest.reset();}
   if(target<0||!active){
     if(!active){chimeSeen=request;chimePlaying=false;}
-    if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
+    drainAudio();
     return len;
   }
   if(audioTestEnabled.load()){
     chimeSeen=request;chimePlaying=false;
-    if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
+    drainAudio();
     audioTest.setGain(30);
     for(int32_t i=0;i+3<len;i+=4){int16_t v=audioTest.next(SAMPLE_RATE);memcpy(data+i,&v,2);memcpy(data+i+2,&v,2);}
     return len;
@@ -437,16 +412,17 @@ int32_t basePCM(uint8_t* data,int32_t len,int target,bool& isAlert){
   if(request!=chimeSeen){chimeSeen=request;if(target>0){chimeFrame=0;chimePlaying=true;}}
   if(chimePlaying){
     isAlert=true;
-    if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
+    drainAudio();
+    const int notif=cfgNotification.load();
     for(int32_t i=0;i+3<len;i+=4){
-      int16_t v=notificationPCM(connectionNote(chimeFrame++,SAMPLE_RATE),cfgNotification.load());
+      int16_t v=notificationPCM(connectionNote(chimeFrame++,SAMPLE_RATE),notif);
       memcpy(data+i,&v,2);memcpy(data+i+2,&v,2);
       if(chimeFrame>=SAMPLE_RATE*82/100){chimePlaying=false;break;}
     }
     return len;
   }
   if(audioBuf){
-    if(flushing||!micRunning){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;return len;}
+    if(flushing||!micReady){drainAudio();return len;}
     size_t got=xStreamBufferReceive(audioBuf,data,(size_t)len & ~size_t(3),0);
     if(got<(size_t)len)underflows++;
   }
@@ -468,6 +444,7 @@ int32_t pcmCallback(uint8_t* data,int32_t len){
   }
   const bool warning=warningEnabled.load();
   const int notif=cfgNotification.load();
+  uint32_t limited=0;
   for(int32_t i=0;i+3<result;i+=4){
     const float level=listeningLevel.nextScale(levelTarget);
     const float alert=alertLevel.nextScale(target==0?0:alertTarget);
@@ -476,9 +453,10 @@ int32_t pcmCallback(uint8_t* data,int32_t len){
     float a=0;
     if(warning&&frame<SAMPLE_RATE*215/100)a=notificationPCM(warningNote(frame++,SAMPLE_RATE),notif)*alert;
     float left=l*scale+a,right=r*scale+a;
-    if(fabsf(left)>8192||fabsf(right)>8192)limiterCount++;
+    if(fabsf(left)>8192||fabsf(right)>8192)++limited;
     l=limitedPCM(left);r=limitedPCM(right);memcpy(data+i,&l,2);memcpy(data+i+2,&r,2);
   }
+  if(limited)limiterCount+=limited;
   return result;
 }
 
@@ -553,7 +531,7 @@ void avrcCallback(esp_avrc_ct_cb_event_t ev,esp_avrc_ct_cb_param_t* p){
     default:return;
   }post(e);
 }
-struct Device{uint8_t addr[6];String name;int rssi;bool audio;};
+struct Device{uint8_t addr[6];String name;int rssi;};
 std::vector<Device> devices;
 enum class Page { Home, Settings, Bluetooth, Discover, Audio, Display, Modes, Power, Diagnostics, System, ConfirmReset, ConfirmForget, ConfirmMic, ConfirmBT, ConfirmPair };
 Page page=Page::Home;int cursor=0;int selectedDevice=-1;int gainProfile=0;
@@ -733,13 +711,13 @@ void reconnectSaved(){
   memcpy(target,saved,6);targetName=savedName;manualStop=false;attempts=0;nextRetry=0;logBonds();connectTarget();
 }
 void stopAudioTest(){
-  if(audioTestEnabled.exchange(false)){flushAudio=true;dirty=true;Serial.println("[AUDIO] Loop test stopped");}
+  if(audioTestEnabled.exchange(false)){companionSettings.observe(sscontrol::capture(s,muted,false));flushAudio=true;dirty=true;Serial.println("[AUDIO] Loop test stopped");}
 }
 void toggleAudioTest(){
   if(audioTestEnabled.load()){stopAudioTest();toast("Audio test stopped");return;}
   if(!streamActive){toast("Connect earbuds first");return;}
   if(muted){toast("Unmute first");return;}
-  flushAudio=true;audioTestEnabled=true;toast("Audio test looping");
+  flushAudio=true;audioTestEnabled=true;companionSettings.observe(sscontrol::capture(s,muted,true));toast("Audio test looping");
 }
 void disconnectBT(){
   stopAudioTest();
@@ -766,7 +744,7 @@ void handleBt(const BtEvent& e){
     case FOUND:{
       if(!scanning||(!s.allDevices&&!e.audio))break;
       bool exists=false;for(auto &d:devices)if(!memcmp(d.addr,e.addr,6)){if(e.name[0])d.name=e.name;d.rssi=e.rssi;exists=true;break;}
-      if(!exists&&devices.size()<24){Serial.printf("[BT] discovered peer=%s name=%s RSSI=%d audioHint=%d\n",mac(e.addr).c_str(),e.name,e.rssi,e.audio);Device d{};memcpy(d.addr,e.addr,6);d.name=e.name[0]?String(e.name):mac(e.addr);d.rssi=e.rssi;d.audio=e.audio;devices.push_back(d);}break;}
+      if(!exists&&devices.size()<24){Serial.printf("[BT] discovered peer=%s name=%s RSSI=%d audioHint=%d\n",mac(e.addr).c_str(),e.name,e.rssi,e.audio);Device d{};memcpy(d.addr,e.addr,6);d.name=e.name[0]?String(e.name):mac(e.addr);d.rssi=e.rssi;devices.push_back(std::move(d));}break;}
     case CONNECTION:
       Serial.printf("[BT %lu] A2DP %s peer=%s reason=%d (%s) permitted=%d elapsed=%lu ms\n",(unsigned long)millis(),connName(e.a),mac(e.addr).c_str(),e.b,e.a==0?(e.b==0?"normal/local-or-remote":"abnormal"):"n/a",permitted(e.addr),(unsigned long)(millis()-connectAt));
       if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTING&&permitted(e.addr)&&!manualStop&&!sleeping){if(!connecting)connectAt=millis();connecting=true;nextRetry=0;btStatus="Connecting";}
@@ -776,7 +754,7 @@ void handleBt(const BtEvent& e){
         if(connected)break; // duplicate link notification must not restart an in-flight command
         const bool samePeer=hasSaved&&memcmp(saved,e.addr,6)==0;
         chimeOnConnect=samePeer?s.reconnectChime:s.chime;
-        if(!samePeer){s.volume=min(s.volume,20);changed();Serial.println("[AVRCP] new peer: cap initial listening volume at 20%");}
+        if(!samePeer){s.volume=min(s.volume,20);companionSettings.observe(sscontrol::capture(s,muted,audioTestEnabled.load()));changed();Serial.println("[AVRCP] new peer: cap initial listening volume at 20%");}
         connected=true;connecting=false;disconnectPending=false;manualStop=false;lastLinkMs=millis()-connectAt;attempts=0;nextRetry=0;btError="None";
         Serial.printf("[BT] Connected to %s\n",targetName.c_str());
         memcpy(saved,e.addr,6);hasSaved=true;savedName=targetName.length()?targetName:mac(saved);
@@ -820,7 +798,7 @@ void handleBt(const BtEvent& e){
   }dirty=true;
 }
 void serviceBT(){
-  BtEvent e;while(events&&xQueueReceive(events,&e,0)==pdTRUE)handleBt(e);
+  BtEvent e;for(unsigned i=0;i<16&&events&&xQueueReceive(events,&e,0)==pdTRUE;++i)handleBt(e);
   uint32_t now=millis();serviceVolume(now);
   if(profileAt&&(int32_t)(now-profileAt)>=0){profileAt=0;btError="A2DP ready timeout";btStatus="A2DP timeout";toast(btError);}
   if(chimeAt&&(int32_t)(now-chimeAt)>=0&&playbackTarget.load()>=0){chimeAt=0;if(playbackTarget.load()>0&&streamActive&&!muted&&!audioTestEnabled){chimeRequest++;toast("Connection chime");}}
@@ -840,26 +818,190 @@ String onOff(bool b){return b?"On":"Off";}
 String shortText(String v,unsigned n){if(v.length()>n)return v.substring(0,n-1)+"~";return v;}
 String volumeText(){return muted?"MUTE":String(s.volume)+"%";}
 struct Row{String label,value;};
-std::vector<Row> rows(){
+// Row factories are evaluated only for visible rows. Counting a page never creates Strings.
+Row menuRow(int index,int& count){
   switch(page){
-    case Page::Settings:return {{"Bluetooth",""},{"Audio",""},{"Mode filters",""},{"Display & controls",""},{"Power",""},{"Diagnostics",""},{"System",""},{"Exit",""}};
-    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",s.retries?String(s.retries):String("Continuous")},{"Connection chime",onOff(s.chime)},{"Reconnect chime",onOff(s.reconnectChime)},{"Play test melody",""},{"Audio test loop",onOff(audioTestEnabled.load())},{"Back",""}};
-    case Page::Discover:{std::vector<Row> v={{scanning?"Stop discovery":"Scan again",String(devices.size())},{"Back",""}};
-      for(auto& d:devices)v.push_back({shortText(d.name,23),String(d.rssi)+" dB"});return v;}
-    case Page::Audio:return {{"Microphone",s.mic?"On*":"Off"},{"Wideband override",onOff(s.wide)},{"Gain profile",MODE_NAMES[gainProfile]},{"Gain +2 dB",String(s.gain[gainProfile])+" dB"},{"Gain -2 dB",String(s.gain[gainProfile])+" dB"},{"Gain ceiling",String(s.ceiling)+" dB"},{"Listening volume",String(s.volume)+"%"},{"Notification level",String(s.notification)+"%"},{"Mute",onOff(muted)},{"Output ceiling","-12 dBFS"},{"Noise reduction","Off"},{"Audio test loop",onOff(audioTestEnabled.load())},{"Volume method",methodName()},{"Volume active",activeVolumeName()},{"Software curve",s.volumeCurve?"dB":"Linear"},{"Back",""}};
-    case Page::Modes:return {{"Edit mode",MODE_NAMES[s.mode]},{"High pass",String(s.low[s.mode])+" Hz"},{"Low pass",String(s.high[s.mode])+" Hz"},{"Restore filter",""},{"Back",""}};
-    case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Volume popup",onOff(s.volumePopup)},{"Back",""}};
-    case Page::Power:return {{"Auto power off",onOff(s.autoOff)},{"Inactivity timeout",String(s.idleMinutes)+" min"},{"Warning countdown","10 sec"},{"Warning beeps",onOff(s.powerBeeps)},{"Reconnect on wake",onOff(s.wakeReconnect)},{"Power off now",""},{"Back",""}};
-    case Page::Diagnostics:return {{"BT status",btStatus},{"Saved bond",bondStatus},{"Last link event",lastLink},{"Connect attempt",String(attempts)},{"Connect time",String(lastLinkMs)+" ms"},{"Idle seconds",String((millis()-powerTimer.last)/1000)},{"Wake cause",String((int)esp_sleep_get_wakeup_cause())},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micReady?"Running":micRunning?"Warming":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micReady?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Limiter samples",String(limiterCount.load())},{"Volume method",methodName()},{"Volume active",activeVolumeName()},{"AVRCP status",rcReason},{"AVRCP capability",rcCapsKnown?(rcVolumeCap?"Yes":"No"):"Unknown"},{"Earbud volume",volSession.confirmed<0?String("Unknown"):String(ssvolume::fromWire(volSession.confirmed))+"%"},{"Volume pending",volSession.pending?"On":volSession.queued?"Queued":"Off"},{"Settings rev",String(companionSettings.rev)},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.7-I"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
-    case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
-    case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
-    case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
-    case Page::ConfirmBT:return {{"Cancel",""},{s.bt?"Turn off & reboot":"Turn on & reboot",""}};
-    case Page::ConfirmPair:return {{"Cancel",""},{"Connect selected",""}};
-    default:return {};
+    case Page::Discover:
+      count=2+int(devices.size());
+      if(index==0)return {scanning?"Stop discovery":"Scan again",String(devices.size())};
+      if(index==1)return {"Back",""};
+      if(index>=2&&index<count){const auto& d=devices[index-2];return {shortText(d.name,23),String(d.rssi)+" dB"};}
+      return {};
+    case Page::Settings: {
+      count=8;switch(index){
+        case 0:return {"Bluetooth",""};
+        case 1:return {"Audio",""};
+        case 2:return {"Mode filters",""};
+        case 3:return {"Display & controls",""};
+        case 4:return {"Power",""};
+        case 5:return {"Diagnostics",""};
+        case 6:return {"System",""};
+        case 7:return {"Exit",""};
+        default:return {};
+      }
+    }
+    case Page::Bluetooth: {
+      count=16;switch(index){
+        case 0:return {"Bluetooth power",onOff(s.bt)};
+        case 1:return {"Discover devices",""};
+        case 2:return {"Saved device",hasSaved?shortText(savedName,14):"None"};
+        case 3:return {"Reconnect saved",""};
+        case 4:return {"Disconnect",""};
+        case 5:return {"Forget saved",""};
+        case 6:return {"Auto reconnect",onOff(s.reconnect)};
+        case 7:return {"Scan on first boot",onOff(s.scanBoot)};
+        case 8:return {"Scan duration",String(s.scanSec)+" s"};
+        case 9:return {"Device filter",s.allDevices?"All":"Audio"};
+        case 10:return {"Retry limit",s.retries?String(s.retries):String("Continuous")};
+        case 11:return {"Connection chime",onOff(s.chime)};
+        case 12:return {"Reconnect chime",onOff(s.reconnectChime)};
+        case 13:return {"Play test melody",""};
+        case 14:return {"Audio test loop",onOff(audioTestEnabled.load())};
+        case 15:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::Audio: {
+      count=16;switch(index){
+        case 0:return {"Microphone",s.mic?"On*":"Off"};
+        case 1:return {"Wideband override",onOff(s.wide)};
+        case 2:return {"Gain profile",MODE_NAMES[gainProfile]};
+        case 3:return {"Gain +2 dB",String(s.gain[gainProfile])+" dB"};
+        case 4:return {"Gain -2 dB",String(s.gain[gainProfile])+" dB"};
+        case 5:return {"Gain ceiling",String(s.ceiling)+" dB"};
+        case 6:return {"Listening volume",String(s.volume)+"%"};
+        case 7:return {"Notification level",String(s.notification)+"%"};
+        case 8:return {"Mute",onOff(muted)};
+        case 9:return {"Output ceiling","-12 dBFS"};
+        case 10:return {"Noise reduction","Off"};
+        case 11:return {"Audio test loop",onOff(audioTestEnabled.load())};
+        case 12:return {"Volume method",methodName()};
+        case 13:return {"Volume active",activeVolumeName()};
+        case 14:return {"Software curve",s.volumeCurve?"dB":"Linear"};
+        case 15:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::Modes: {
+      count=5;switch(index){
+        case 0:return {"Edit mode",MODE_NAMES[s.mode]};
+        case 1:return {"High pass",String(s.low[s.mode])+" Hz"};
+        case 2:return {"Low pass",String(s.high[s.mode])+" Hz"};
+        case 3:return {"Restore filter",""};
+        case 4:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::Display: {
+      count=7;switch(index){
+        case 0:return {"Brightness",String(s.brightness)+"%"};
+        case 1:return {"Rotate 180 deg",onOff(s.inverted)};
+        case 2:return {"Reverse buttons",onOff(s.reverse)};
+        case 3:return {"Demo display",onOff(s.demo)};
+        case 4:return {"Volume popup",onOff(s.volumePopup)};
+        case 5:return {"Resolution",s.visualResolution==0?"Low":s.visualResolution==2?"High":"Medium"};
+        case 6:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::Power: {
+      count=7;switch(index){
+        case 0:return {"Auto power off",onOff(s.autoOff)};
+        case 1:return {"Inactivity timeout",String(s.idleMinutes)+" min"};
+        case 2:return {"Warning countdown","10 sec"};
+        case 3:return {"Warning beeps",onOff(s.powerBeeps)};
+        case 4:return {"Reconnect on wake",onOff(s.wakeReconnect)};
+        case 5:return {"Power off now",""};
+        case 6:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::Diagnostics: {
+      count=31;switch(index){
+        case 0:return {"BT status",btStatus};
+        case 1:return {"Saved bond",bondStatus};
+        case 2:return {"Last link event",lastLink};
+        case 3:return {"Connect attempt",String(attempts)};
+        case 4:return {"Connect time",String(lastLinkMs)+" ms"};
+        case 5:return {"Idle seconds",String((millis()-powerTimer.last)/1000)};
+        case 6:return {"Wake cause",String((int)esp_sleep_get_wakeup_cause())};
+        case 7:return {"Audio test loop",onOff(audioTestEnabled.load())};
+        case 8:return {"BT last error",btError};
+        case 9:return {"Wi-Fi driver",wifiInitialized?"Initialized":"Error"};
+        case 10:return {"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"};
+        case 11:return {"Wi-Fi error",wifiError};
+        case 12:return {"Mic driver",micReady?"Running":micRunning?"Warming":(s.mic?"Error":"Disabled")};
+        case 13:return {"Mic error",String(micError.load())};
+        case 14:return {"PCM rate","44.1 kHz*"};
+        case 15:return {"Input dBFS",micReady?String(inputDb.load()):"--"};
+        case 16:return {"Input clips",String(clipCount.load())};
+        case 17:return {"Limiter samples",String(limiterCount.load())};
+        case 18:return {"Volume method",methodName()};
+        case 19:return {"Volume active",activeVolumeName()};
+        case 20:return {"AVRCP status",rcReason};
+        case 21:return {"AVRCP capability",rcCapsKnown?(rcVolumeCap?"Yes":"No"):"Unknown"};
+        case 22:return {"Earbud volume",volSession.confirmed<0?String("Unknown"):String(ssvolume::fromWire(volSession.confirmed))+"%"};
+        case 23:return {"Volume pending",volSession.pending?"On":volSession.queued?"Queued":"Off"};
+        case 24:return {"Settings rev",String(companionSettings.rev)};
+        case 25:return {"Audio underruns",String(underflows.load())};
+        case 26:return {"Audio overruns",String(overflows.load())};
+        case 27:return {"BT event drops",String(droppedEvents.load())};
+        case 28:return {"Free heap",String(ESP.getFreeHeap()/1024)+" KB"};
+        case 29:return {"Uptime",String(millis()/1000)+" s"};
+        case 30:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::System: {
+      count=6;switch(index){
+        case 0:return {"Firmware",FIRMWARE_VERSION};
+        case 1:return {"Wi-Fi",wifiOff?"Init / OFF":"Error"};
+        case 2:return {"BLE","OFF (fixed)"};
+        case 3:return {"Restart",""};
+        case 4:return {"Factory reset",""};
+        case 5:return {"Back",""};
+        default:return {};
+      }
+    }
+    case Page::ConfirmReset: {
+      count=2;switch(index){
+        case 0:return {"Cancel",""};
+        case 1:return {"Erase & reboot",""};
+        default:return {};
+      }
+    }
+    case Page::ConfirmForget: {
+      count=2;switch(index){
+        case 0:return {"Cancel",""};
+        case 1:return {"Forget device",""};
+        default:return {};
+      }
+    }
+    case Page::ConfirmMic: {
+      count=2;switch(index){
+        case 0:return {"Cancel",""};
+        case 1:return {s.mic?"Disable & reboot":"Enable & reboot",""};
+        default:return {};
+      }
+    }
+    case Page::ConfirmBT: {
+      count=2;switch(index){
+        case 0:return {"Cancel",""};
+        case 1:return {s.bt?"Turn off & reboot":"Turn on & reboot",""};
+        default:return {};
+      }
+    }
+    case Page::ConfirmPair: {
+      count=2;switch(index){
+        case 0:return {"Cancel",""};
+        case 1:return {"Connect selected",""};
+        default:return {};
+      }
+    }
+    default:count=0;return {};
   }
 }
+int rowCount(){int count=0;menuRow(-1,count);return count;}
 const char* pageTitle(){switch(page){
   case Page::Settings:return "SETTINGS";case Page::Bluetooth:return "BLUETOOTH";case Page::Discover:return "DISCOVER AUDIO";
   case Page::Audio:return "AUDIO";case Page::Modes:return "MODE FILTERS";case Page::Display:return "DISPLAY / CONTROLS";
@@ -923,9 +1065,9 @@ void activate(){
       case 4:back();break;}break;
     case Page::Display:switch(cursor){case 0:localSet("brightness_pct",s.brightness>=100?10:min(100,s.brightness+10));break;
       case 1:localSet("rotate_display",!s.inverted);break;case 2:localSet("reverse_buttons",!s.reverse);break;
-      case 3:localSet("demo_display",!s.demo);break;case 4:localSet("volume_popup",!s.volumePopup);break;case 5:back();break;}break;
+      case 3:localSet("demo_display",!s.demo);break;case 4:localSet("volume_popup",!s.volumePopup);break;case 5:localSet("visual_resolution",(s.visualResolution+1)%3);break;case 6:back();break;}break;
     case Page::Power:switch(cursor){case 0:localSet("auto_power_off",!s.autoOff);break;case 1:localSet("idle_minutes",s.idleMinutes%10+1);break;case 3:localSet("warning_beeps",!s.powerBeeps);break;case 4:localSet("reconnect_on_wake",!s.wakeReconnect);break;case 5:startPowerWarning();buttonsResetRequested=true;break;case 6:back();break;}break;
-    case Page::Diagnostics:if(cursor==(int)rows().size()-1)back();break;
+    case Page::Diagnostics:if(cursor==rowCount()-1)back();break;
     case Page::System:if(cursor==3)restart();else if(cursor==4)go(Page::ConfirmReset);else if(cursor==5)back();break;
     case Page::ConfirmBT:if(cursor==1){s.bt=!s.bt;restart();}else back();break;
     case Page::ConfirmMic:if(cursor==1){s.mic=!s.mic;if(s.mic)s.demo=false;restart();}else back();break;
@@ -937,6 +1079,30 @@ void activate(){
 
 TFT_eSprite plot(&lcd);bool plotOK=false;
 VolumePopup volumePopup;
+void serviceVisualization(uint32_t now){
+  static uint32_t token=ssvisual::Off,checkedFaults=0;
+  static int lastResolution=-1;
+  bool enabled=page==Page::Home&&s.mic&&micReady&&!s.demo&&!audioTestEnabled&&!sleeping&&!powerTimer.warning;
+  unsigned mode=enabled?unsigned(s.mode):ssvisual::Off;
+  bool wantFFT=enabled&&(mode==1||mode==3);
+  if(wantFFT&&!spectrumFFT&&!spectrumAllocFailed){spectrumFFT=new(std::nothrow) ssspectrum::FFT; spectrumAllocFailed=!spectrumFFT;
+    if(spectrumAllocFailed)Serial.println("[FFT] scratch unavailable; waveform fallback");}
+  if(!micRunning){delete spectrumFFT;spectrumFFT=nullptr;spectrumAllocFailed=false;}
+  unsigned view=mode|((wantFFT&&spectrumFFT)?ssvisual::SpectrumFlag:0u);
+  uint32_t faults=analysisFaults.load();
+  if(view!=(token&15u)||faults!=checkedFaults||lastResolution!=s.visualResolution){token=((token+16u)&~15u)|view;visualToken=token;spectrumHistory.clear(token);checkedFaults=faults;lastResolution=s.visualResolution;}
+  spectrumHistory.expire(now);
+  if(!spectrumMailbox.available())return;
+  if(!ssvisual::isSpectrum(token)||spectrumMailbox.token()!=token||int32_t(now-spectrumMailbox.at())>500){spectrumMailbox.release();return;}
+  const unsigned top=mode==3?1500:4000;
+  const uint32_t at=spectrumMailbox.at();
+  uint32_t start=micros();auto r=spectrumFFT->analyze(spectrumMailbox.data(),top,ssvisual::resolution(s.visualResolution,mode==1).bands);uint32_t fftUs=micros()-start;spectrumMailbox.release();
+  // Discard if capture fault occurred during transform.
+  if(analysisFaults.load()!=faults||!micReady||!r.varying){spectrumHistory.clear(token);return;}
+  spectrumHistory.append(r,at,token);
+  static uint32_t lastLog=0;if(now-lastLog>=1000){lastLog=now;Serial.printf("[FFT] peak=%u Hz range=%u Hz cpu=%lu us heap=%u clip=%d\n",r.peakHz,top,(unsigned long)fftUs,unsigned(ESP.getFreeHeap()),r.clipped);}
+}
+
 String lastHeader,lastFooter,lastMenu;bool homeValid=false,menuValid=false;
 void lineText(const String& v,int x,int y,uint16_t c=WHITE,int font=2){lcd.setTextColor(c,BG);lcd.drawString(v,x,y,font);}
 void rightText(const String& v,int x,int y,uint16_t c=WHITE,int font=2){lcd.setTextColor(c,BG);lcd.drawRightString(v,x,y,font);}
@@ -944,8 +1110,9 @@ void rightText(const String& v,int x,int y,uint16_t c=WHITE,int font=2){lcd.setT
 // A cropped push never exposes the off-screen clearing operation.
 void pushBand(int y,int h){plot.pushSprite(0,y,0,0,240,h);}
 void renderMenu(){
-  auto v=rows();cursor=constrain(cursor,0,max(0,(int)v.size()-1));
-  int start=max(0,min(cursor-3,(int)v.size()-5));
+  int count=rowCount();cursor=constrain(cursor,0,max(0,count-1));
+  int start=max(0,min(cursor-3,count-5));
+  Row visible[5];for(int slot=0;slot<5&&start+slot<count;++slot)visible[slot]=menuRow(start+slot,count);
   String footer="Tap: move | Hold UP: select";
   if(page==Page::Discover)footer=scanning?"Put earbuds in pairing mode":"Hold UP to select device";
   if(page==Page::ConfirmPair&&selectedDevice>=0&&selectedDevice<(int)devices.size())footer=shortText(devices[selectedDevice].name,33);
@@ -955,7 +1122,7 @@ void renderMenu(){
   if(messageUntil&&(int32_t)(messageUntil-millis())>0)footer=message;
   String status=audioTestEnabled.load()?(muted?"TEST MUTE":"TEST ON"):(s.bt?(connected?"BT OK":btReady?"BT":"BT WAIT"):"BT OFF");
   String signature=String(pageTitle())+"|"+status+"|"+cursor+"|"+footer;
-  for(auto &row:v)signature+="|"+row.label+"="+row.value;
+  for(auto &row:visible)signature+="|"+row.label+"="+row.value;
   if(menuValid&&signature==lastMenu)return;
   lastMenu=signature;menuValid=true;homeValid=false;
   if(!plotOK){lcd.fillScreen(BG);lineText(pageTitle(),4,2);lineText("Buffer unavailable",4,119);}
@@ -963,7 +1130,7 @@ void renderMenu(){
   for(int slot=0;slot<5;slot++){
     int i=start+slot,y=21+slot*19;uint16_t bg=i==cursor?PANEL:BG;
     String left="",right="";
-    if(i<(int)v.size()){left=(i==cursor?"> ":"  ")+v[i].label;right=v[i].value;}
+    if(i<count){left=(i==cursor?"> ":"  ")+visible[slot].label;right=visible[slot].value;}
     while(lcd.textWidth(right,2)>105&&right.length())right.remove(right.length()-1);
     int avail=230-lcd.textWidth(right,2)-(right.length()?8:0);
     while(lcd.textWidth(left,2)>avail&&left.length())left.remove(left.length()-1);
@@ -973,66 +1140,140 @@ void renderMenu(){
   if(plotOK){plot.fillSprite(BG);plot.setTextColor(DIM,BG);plot.drawString(shortText(footer,39),4,3,1);pushBand(116,19);}
   else lineText(shortText(footer,39),4,119,DIM,1);
 }
+inline float square(float x){return x*x;}
 float fakeWave(int x,int mode,float phase){
   float p=fmodf(x+phase,80.0f);float a=0;
-  if(mode==0){a=17*expf(-powf((p-14)/4,2))*sinf(p*2)+10*expf(-powf((p-43)/4,2))*sinf(p*3);}
-  else if(mode==1){a=10*powf(sinf((x+phase)*.025f),2)*(sinf(x*1.8f)+.3f*sinf(x*4));}
-  else if(mode==2){a=17*expf(-powf((p-25)/3,2))*sinf(p*3);}
-  else if(mode==3){a=14*expf(-powf((p-28)/12,2))*sinf(p*2.1f);}
+  if(mode==0){a=17*expf(-square((p-14)/4))*sinf(p*2)+10*expf(-square((p-43)/4))*sinf(p*3);}
+  else if(mode==1){a=10*square(sinf((x+phase)*.025f))*(sinf(x*1.8f)+.3f*sinf(x*4));}
+  else if(mode==2){a=17*expf(-square((p-25)/3))*sinf(p*3);}
+  else if(mode==3){a=14*expf(-square((p-28)/12))*sinf(p*2.1f);}
   else a=6*sinf(x*.16f+phase)+5*sinf(x*2.1f);
   return a;
 }
 uint16_t heat(float v){if(v>.8)return 0xFFE9;if(v>.55)return 0xD544;if(v>.35)return 0x54D2;if(v>.18)return 0x2B4D;return 0x1126;}
+void drawLiveSpectrum(const ssvisual::Resolution& res,unsigned height,uint32_t now){
+  static constexpr uint16_t palette[]={BG,0x1126,0x2B4D,0x54D2,0xD544,0xFFE9};
+  for(unsigned x=0;x<res.columns;++x){const unsigned begin=ssvisual::edge(x,res.columns,ssvisual::Columns),end=ssvisual::edge(x+1,res.columns,ssvisual::Columns);
+    const int left=20+ssvisual::edge(x,res.columns,220),right=20+ssvisual::edge(x+1,res.columns,220);
+    unsigned runStart=0;uint8_t runColor=0;
+    for(unsigned y=0;y<=res.bands;++y){
+      const uint8_t color=y==res.bands?0:spectrumHistory.group(begin,end,res.bands-1-y,now);
+      if(color==runColor)continue;
+      if(runColor){const int top=ssvisual::edge(runStart,res.bands,height),bottom=ssvisual::edge(y,res.bands,height);plot.fillRect(left,top,right-left,bottom-top,palette[runColor]);}
+      runStart=y;runColor=color;
+    }
+  }
+}
+void drawPhaseStrip(const ssanalysis::Phase& phase){
+  if(phase.kind==ssanalysis::NoPhase)return;
+  unsigned total=0;for(auto n:phase.ms)total+=n;if(!total)return;
+  unsigned sum=0,x=2;
+  const uint16_t colors[]={0x5DDB,0x2B4D,0xFE08,0x2448};
+  for(unsigned i=0;i<4;++i){sum+=phase.ms[i];unsigned end=2+236u*sum/total;if(end>x)plot.fillRect(x,42,end-x,5,colors[i]);x=end;}
+}
 void renderHome(){
   uint16_t col=ACCENTS[s.mode];bool demo=s.demo; const bool live=micReady.load(); // explicit demo label even if a mic is connected
   menuValid=false;
   String bt="BT OFF";if(s.bt){if(audioTestEnabled)bt=muted?"TEST MUTE":"BT TEST";else if(streamActive)bt="BT AUDIO";else if(connected)bt="BT OK";else if(connecting)bt=String("BT TRY ")+attempts;else if(nextRetry)bt="BT RETRY";else bt=btReady?"BT READY":"BT WAIT";}
-  const char* labels[]={"ACOUSTIC HR","RESP RATE","EVENTS / 1 MIN","ACOUSTIC RATE","INPUT LEVEL"};
+  const char* labels[]={"ACOUSTIC HR EST","RESP RATE EST","CANDIDATE EVENTS","PULSATILE EST","INPUT LEVEL"};
   const char* examples[]={"72 BPM","18 /min","8 events","72 /min","-32 dBFS"};
   String value=demo?String(examples[s.mode]):(s.mode==4&&live?String(inputDb.load())+" dBFS":"--");
-  String label=demo?"DEMO DATA":live?"LIVE PCM":"MIC OFF";
-  String key=String(s.mode)+"|"+bt+"|"+value+"|"+label+"|"+String(live);
+  String label=demo?"DEMO DATA":live?"LIVE PCM":s.mic?"PCM WAIT/FAULT":"MIC OFF";
+  String detail=live?"MIC ON":s.mic?"NO LIVE PCM":"MIC OFF";
+  const auto r=analysisEngine.get();
+  bool currentAnalysis=!demo&&live&&(analysisToken.load()&7u)==unsigned(s.mode)&&!audioTestEnabled;
+  if(!demo&&live&&s.mode<4){
+    if(currentAnalysis){
+      if(r.status==ssanalysis::Estimate){value=String(r.rate)+(s.mode==0?" BPM":" /min");label="UNVALIDATED EST";}
+      else if(r.status==ssanalysis::Candidates){value=String(r.events)+" events";label=r.rollingSeconds==60?String(r.rollingEvents)+" /60s EST":String(r.seconds)+"s OBS (EST)";}
+      else label=r.status==ssanalysis::Invalid?"INPUT INVALID":r.status==ssanalysis::Uncertain?"RATE UNCERTAIN":"COLLECTING PCM";
+      detail=ssanalysis::qualityText(r.quality);
+      if(s.mode==1&&r.quality==ssanalysis::Usable&&r.seconds>=2&&r.status!=ssanalysis::Invalid)detail=String("OK T:")+r.tonalEvents+" X:"+r.transientEvents+" EST";
+    }else label="ANALYSIS PAUSED";
+  }
+  if(currentAnalysis&&s.mode==4)detail=ssanalysis::qualityText(r.quality);
+  String key=String(s.mode)+"|"+bt+"|"+value+"|"+label+"|"+detail+"|"+String(live);
   if(!homeValid||lastHeader!=key){lastHeader=key;
     if(plotOK){plot.fillSprite(BG);plot.setTextColor(col,BG);plot.drawString(MODE_NAMES[s.mode],4,2,2);plot.setTextColor(DIM,BG);plot.drawRightString(bt,235,2,2);plot.drawFastHLine(0,19,240,PANEL);
-      plot.drawString(labels[s.mode],4,21,1);plot.setTextColor(WHITE,BG);plot.drawString(value,4,29,4);plot.setTextColor(demo?0xFE08:col,BG);plot.drawRightString(label,235,23,1);plot.setTextColor(DIM,BG);plot.drawRightString(live?"MIC ON":"MIC OFF",235,36,1);pushBand(0,54);
-    }else{lcd.fillRect(0,0,240,54,BG);lineText(MODE_NAMES[s.mode],4,2,col);rightText(bt,235,2,DIM);lineText(value,4,29,WHITE,4);rightText(label,235,23,WHITE,1);}
+      plot.drawString(labels[s.mode],4,21,1);plot.setTextColor(WHITE,BG);plot.drawString(value,4,29,4);plot.setTextColor(demo?0xFE08:col,BG);plot.drawRightString(label,235,23,1);plot.setTextColor(DIM,BG);plot.drawRightString(detail,235,36,1);pushBand(0,54);
+    }else{lcd.fillRect(0,0,240,54,BG);lineText(MODE_NAMES[s.mode],4,2,col);rightText(bt,235,2,DIM);lineText(value,4,29,WHITE,4);rightText(label,235,23,WHITE,1);rightText(detail,235,36,DIM,1);}
   }
-  if(plotOK){
+  // Header/footer can refresh immediately; keep the plot at its intended cadence.
+  const uint32_t now=millis();
+  const bool popup=s.volumePopup&&volumePopup.visible(now);
+  static uint32_t graphAt=0;
+  static int previousGraph=-1,previousMode=-1,previousVolume=-1,previousResolution=-1;
+  static bool previousMute=false;
+  const int graph=popup?3:demo?2:live?1:0;
+  const bool graphChanged=!homeValid||graph!=previousGraph||s.mode!=previousMode||s.visualResolution!=previousResolution||
+      (popup&&(s.volume!=previousVolume||muted!=previousMute));
+  const bool drawGraph=graphChanged||((demo||live)&&!popup&&now-graphAt>=150);
+  if(drawGraph){graphAt=now;previousGraph=graph;previousMode=s.mode;previousVolume=s.volume;previousMute=muted;previousResolution=s.visualResolution;}
+  if(drawGraph&&plotOK){
     plot.fillSprite(BG);
-    if(s.volumePopup&&volumePopup.visible(millis())){
+    const auto res=ssvisual::resolution(s.visualResolution,s.mode==1);
+    if(popup){
       plot.fillRoundRect(29,0,182,57,6,PANEL);plot.drawRoundRect(29,0,182,57,6,WHITE);
       plot.setTextColor(WHITE,PANEL);plot.drawCentreString("VOLUME",120,3,2);plot.drawCentreString(volumeText(),120,20,4);
       for(int i=0;i<12;i++){bool on=i*100<12*s.volume;plot.fillRect(43+i*13,48,10,5,on?WHITE:DIM);}
-#ifdef SUPERSCOPE_SPECTRUM_LAB
-    }else if(!demo&&(s.mode==1||s.mode==3)){
-      if(spectrumValid&&live){for(unsigned x=0;x<56;++x)for(unsigned y=0;y<ssspectrum::Bands;++y){float v=spectrumHistory[(spectrumPos+x)%56][ssspectrum::Bands-1-y]/255.f;plot.fillRect(14+x*4,y*4,4,4,heat(v));}}
-      plot.setTextColor(DIM,BG);plot.drawString(s.mode==1?"4k":"1.5k",0,0,1);plot.drawString("0",0,41,1);
-      plot.drawString(!spectrumValid||!live?"FFT WAIT / INVALID":spectrumClipped?"RAW FFT - INPUT CLIP":"RAW FFT dBFS (BENCH)",14,50,1);
-#endif
+    }else if(!demo&&s.mode==1&&live){
+      // Fixed-scale spectral colors and fixed-scale pre-gain respiratory RMS history.
+      // No normalization to the current breath or display window.
+      const bool spectral=ssvisual::isSpectrum(visualToken.load())&&spectrumHistory.valid();
+      if(spectral)drawLiveSpectrum(res,24,now);
+      plot.setTextColor(DIM,BG);plot.drawString("4k",0,0,1);plot.drawString("0",0,17,1);
+      if(!spectral)plot.drawCentreString("FFT WAIT / UNAVAILABLE",120,8,1);
+      plot.drawString("0",0,26,1);plot.drawString("-90",0,41,1);
+      plot.drawFastHLine(20,47,220,PANEL);plot.drawFastHLine(20,28,220,PANEL);
+      plot.drawFastHLine(20,38,220,PANEL);
+      int previous=-1,previousX=0;
+      for(unsigned i=0;i<res.columns;++i){
+        const auto begin=ssvisual::edge(i,res.columns,ssvisual::Columns),end=ssvisual::edge(i+1,res.columns,ssvisual::Columns);
+        const uint8_t level=currentAnalysis?breathHistory.group(begin,end,now):ssvisual::BreathHistory::Missing;if(level==ssvisual::BreathHistory::Missing){previous=-1;continue;}
+        const int x=20+ssvisual::edge(2*i+1,2*res.columns,220),y=47-int((unsigned(level)*19u+45u)/90u);
+        if(previous>=0){plot.drawLine(previousX,previous,x,y,col);if(s.visualResolution==0)plot.drawLine(previousX,previous-1,x,y-1,col);}else plot.drawPixel(x,y,col);previous=y;previousX=x;
+      }
+      plot.drawString(currentAnalysis&&breathHistory.valid()?"100-2500Hz RMS dBFS / 11s":"BREATH LEVEL WAIT",2,50,1);
+    }else if(!demo&&ssvisual::isSpectrum(visualToken.load())){
+      if(spectrumHistory.valid()&&live)drawLiveSpectrum(res,48,now);
+      plot.setTextColor(DIM,BG);plot.drawString("1.5k",0,0,1);plot.drawString("0",0,41,1);
+      plot.drawString(!spectrumHistory.valid()||!live?"FFT WAIT / INVALID":spectrumHistory.clipped()?"RAW FFT - INPUT CLIP":"RAW FFT dBFS (SNAPSHOTS)",14,50,1);
     }else if(demo&&(s.mode==1||s.mode==3)){
       // Synthetic spectrogram only: no classification or real FFT in V0.1.
       float phase=(millis()%8000)/100.0f;
-      for(int x=0;x<56;x++)for(int y=0;y<12;y++){
-        float t=x+phase/3;float v=.1f+.08f*sinf(t*5.3f+y*3.1f);
-        if(s.mode==1){v+=.65f*expf(-powf((y-7-.5f*sinf(t*.2f))/.65f,2))*powf(sinf(t*.08f),4);v+=.7f*expf(-powf(fmodf(t,29)-11,2))*expf(-powf((y-6)/5.0f,2));}
-        else v+=.8f*expf(-powf((fmodf(t,17)-7)/3,2))*expf(-powf((y-9)/4.0f,2));
-        plot.fillRect(14+x*4,y*4,4,4,heat(v));
+      const unsigned height=s.mode==1?24:48;
+      for(unsigned x=0;x<res.columns;++x)for(unsigned y=0;y<res.bands;++y){
+        float t=56.f*x/res.columns+phase/3,band=12.f*y/res.bands;float v=.1f+.08f*sinf(t*5.3f+band*3.1f);
+        if(s.mode==1){v+=.65f*expf(-square((band-7-.5f*sinf(t*.2f))/.65f))*square(square(sinf(t*.08f)));v+=.7f*expf(-square(fmodf(t,29)-11))*expf(-square((band-6)/5.0f));}
+        else v+=.8f*expf(-square((fmodf(t,17)-7)/3))*expf(-square((band-9)/4.0f));
+        const int left=20+ssvisual::edge(x,res.columns,220),top=ssvisual::edge(y,res.bands,height);
+        plot.fillRect(left,top,20+ssvisual::edge(x+1,res.columns,220)-left,ssvisual::edge(y+1,res.bands,height)-top,heat(v));
       }
-      plot.setTextColor(DIM,BG);plot.drawString(s.mode==1?"4k":"1k",0,0,1);plot.drawString("0",0,41,1);
+      plot.setTextColor(DIM,BG);plot.drawString(s.mode==1?"4k":"1.5k",0,0,1);plot.drawString("0",0,height-7,1);
+      if(s.mode==1){int previous=0;plot.drawString("0",0,26,1);plot.drawString("-90",0,41,1);plot.drawFastHLine(20,47,220,PANEL);for(unsigned i=0;i<res.columns;++i){const int x=20+ssvisual::edge(2*i+1,2*res.columns,220);const float t=56.f*i/res.columns+phase/3;int y=47-int(13.f*square(sinf(t*.08f)));if(i)plot.drawLine(20+ssvisual::edge(2*i-1,2*res.columns,220),previous,x,y,col);previous=y;}}
       plot.drawString("DEMO SPECTROGRAM",14,50,1);
     }else{
-      plot.drawFastHLine(0,24,240,PANEL);for(int x=0;x<240;x+=60)plot.drawFastVLine(x,0,48,PANEL);
-      int16_t copy[240];unsigned pos=0;
-      if(!demo&&live){portENTER_CRITICAL(&samplesMux);memcpy(copy,wave,sizeof(copy));pos=wavePos;portEXIT_CRITICAL(&samplesMux);}
-      int prev=24;
-      for(int x=0;x<240;x++){
-        float a=demo?fakeWave(x,s.mode,(millis()%6000)/35.0f):live?copy[(pos+x)%240]*20.0f/32768.0f:0;
-        int y=constrain((int)(24-a),1,47);if(x)plot.drawLine(x-1,prev,x,y,col);prev=y;
+      int16_t copy[240]={};unsigned count=0;
+      if(!demo&&live){portENTER_CRITICAL(&samplesMux);count=liveWave.copy(copy,visualToken.load(),now);portEXIT_CRITICAL(&samplesMux);}
+      const bool phase=currentAnalysis&&r.phase.kind==ssanalysis::CardiacCandidate&&count;
+      int scale=ssvisual::peakScale(copy,count);int prev=phase?20:24;const int center=prev;
+      plot.drawFastHLine(0,center,240,PANEL);for(int x=0;x<240;x+=60)plot.drawFastVLine(x,0,2*center,PANEL);
+      const float demoPhase=(millis()%6000)/35.0f;
+      int previousX=-1;
+      for(unsigned begin=0;begin<240;begin+=res.waveStep){
+        const unsigned end=begin+res.waveStep;
+        if(!demo&&end<=240-count)continue;
+        const int x=int(end-1);
+        float a=demo?fakeWave(x,s.mode,demoPhase):ssvisual::groupPeak(copy,std::max(begin,240-count),end)*float(center-3)/scale;
+        int y=constrain((int)(center-a),1,2*center-1);
+        if(previousX>=0){plot.drawLine(previousX,prev,x,y,col);if(s.visualResolution==0)plot.drawLine(previousX,prev+1,x,y+1,col);}else plot.drawPixel(x,y,col);prev=y;previousX=x;
       }
-      plot.setTextColor(DIM,BG);plot.drawString(demo?"DEMO WAVEFORM":live?"RAW PCM PEAKS (~1s)":"NO MICROPHONE",2,50,1);
+      plot.setTextColor(DIM,BG);
+      if(phase){drawPhaseStrip(r.phase);String text=String("AVG S1?/S2? GAPS ")+r.shortIntervalMs+"/"+r.longIntervalMs+"ms";plot.drawString(text,2,50,1);}
+      else {String caption=demo?"DEMO WAVEFORM":!live?(s.mic?"PCM WAIT/FAULT":"NO MICROPHONE"):!count?"PCM WAIT":String("RAW PEAKS +/-")+scale+" (~1s)";plot.drawString(caption,2,50,1);}
     }
     plot.pushSprite(0,54);
-  }else{lcd.fillRect(0,54,240,58,BG);lineText("Graph buffer unavailable",4,70,DIM);}
+  }else if(drawGraph){lcd.fillRect(0,54,240,58,BG);lineText("Graph buffer unavailable",4,70,DIM);}
   String footer=String(s.wide?20:s.low[s.mode])+"-"+String(s.wide?8000:s.high[s.mode])+" Hz";
   if(limiterRecent)footer+=" LIM";
 #ifdef SUPERSCOPE_RECORD_LAB
@@ -1113,8 +1354,9 @@ void servicePower(uint32_t now){
 }
 Buttons buttons;Debounce upDb,downDb;bool menuHoldLock=false;
 void processButtons(){
-  uint32_t now=millis();bool u=upDb.tick(digitalRead(PIN_UP)==LOW,now),d=downDb.tick(digitalRead(PIN_DOWN)==LOW,now);
-  const bool rawPressed=digitalRead(PIN_UP)==LOW||digitalRead(PIN_DOWN)==LOW;
+  uint32_t now=millis();const bool rawUp=digitalRead(PIN_UP)==LOW,rawDown=digitalRead(PIN_DOWN)==LOW;
+  bool u=upDb.tick(rawUp,now),d=downDb.tick(rawDown,now);
+  const bool rawPressed=rawUp||rawDown;
   if(sleeping)return;
   if(wakeGuard){powerTimer.activity(now);if(rawPressed||u||d)wakeReleaseAt=now;else if(now-wakeReleaseAt>=35){wakeGuard=false;buttons.state=Buttons::Idle;powerTimer.activity(now);}return;}
   if(powerTimer.warning){
@@ -1134,9 +1376,9 @@ void processButtons(){
     if(g==Gesture::UpTap||g==Gesture::DownTap){localSet("volume_pct",stepVolume(s.volume,g==Gesture::UpTap?5:-5));if(s.volumePopup)volumePopup.show(g==Gesture::UpTap,u,d,now);dirty=true;}
     else if(g==Gesture::UpHold||g==Gesture::DownHold){localSet("mode",wrapIndex(s.mode+(g==Gesture::UpHold?1:-1),MODE_COUNT));volumePopup.cancel();dirty=true;}
     else if(g==Gesture::BothTap){localSet("mute",!muted);}
-    syncAudio();return;
+    return;
   }
-  if(g==Gesture::UpTap||g==Gesture::DownTap){cursor=wrapIndex(cursor+(g==Gesture::UpTap?-1:1),rows().size());dirty=true;}
+  if(g==Gesture::UpTap||g==Gesture::DownTap){cursor=wrapIndex(cursor+(g==Gesture::UpTap?-1:1),rowCount());dirty=true;}
   else if(g==Gesture::UpHold){menuHoldLock=true;activate();}
   else if(g==Gesture::DownHold){menuHoldLock=true;back();}
   else if(g==Gesture::BothTap){back();}
@@ -1177,7 +1419,7 @@ void initCompanionLab(){
   for(unsigned i=0;i<16;++i)snprintf(labToken+2*i,3,"%02x",randomBytes[i]);
   Serial.println("[LAB] USB settings test available; send SS ENABLE (bench only)");
 #ifdef SUPERSCOPE_SPP_LAB
-  Serial.println("[SPP-LAB] Checkpoint D; disabled until local USB SPP ARM <phone MAC>; one trial per boot, mic OFF");
+  Serial.println("[SPP-LAB] v" FIRMWARE_VERSION "; disabled until local USB SPP ARM <phone MAC>; one trial per boot, mic OFF");
 #endif
 }
 #ifdef SUPERSCOPE_SPP_LAB
@@ -1241,34 +1483,34 @@ void setup(){
   Serial.printf("[SYS] reset=%d wake=%d ext1=0x%llx\n",(int)esp_reset_reason(),(int)cause,(unsigned long long)esp_sleep_get_ext1_wakeup_status());
   rtc_gpio_hold_dis((gpio_num_t)PIN_BL);rtc_gpio_deinit((gpio_num_t)PIN_BL);
   rtc_gpio_deinit((gpio_num_t)PIN_UP);rtc_gpio_deinit((gpio_num_t)PIN_DOWN);
-  prefs.begin("stetho01",false);load();
+  prefs.begin("stetho01",false);load();settingsStore.loaded(s);
   pinMode(PIN_UP,INPUT); // GPIO35 is input-only; board provides external pull-up
   pinMode(PIN_DOWN,INPUT_PULLUP);
   lcd.init();setOrientation();lcd.fillScreen(BG);ledcSetup(7,5000,8);ledcAttachPin(PIN_BL,7);setBrightness();
   plot.setColorDepth(8);plotOK=plot.createSprite(240,58)!=nullptr;
-  audioBuf=xStreamBufferCreate(4096,4); // ~23 ms of stereo PCM, no capture when disabled
+  if(s.mic)audioBuf=xStreamBufferCreate(4096,4); // ~23 ms of stereo PCM, no capture when disabled
   syncAudio();
   lineText("SUPERSCOPE",6,30,0x6E96,4);
 #ifdef SUPERSCOPE_RECORD_LAB
-  lineText("REC LAB I",6,65,DIM);
+  lineText("REC LAB " FIRMWARE_VERSION,6,65,DIM);
 #elif defined(SUPERSCOPE_SPECTRUM_LAB)
-  lineText("FFT LAB I",6,65,DIM);
+  lineText("FFT LAB " FIRMWARE_VERSION,6,65,DIM);
 #elif defined(SUPERSCOPE_MIC_LAB)
-  lineText("MIC LAB I",6,65,DIM);
+  lineText("MIC LAB " FIRMWARE_VERSION,6,65,DIM);
 #else
-  lineText("DEV I AUDIO TEST",6,65,DIM);
+  lineText("v" FIRMWARE_VERSION " LIVE DSP",6,65,DIM);
 #endif
   lineText("Wi-Fi OFF | ECG none",6,85,DIM);
   initWifiOff();
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   #ifdef SUPERSCOPE_RECORD_LAB
-  Serial.println("[REC-LAB] Checkpoint I; USB 2000000 baud, REC START / REC STOP; no SPP or patient use");
+  Serial.println("[REC-LAB] v" FIRMWARE_VERSION "; USB 2000000 baud, REC START / REC STOP; no SPP or patient use");
   #elif defined(SUPERSCOPE_MIC_LAB)
-  Serial.println("[MIC-LAB] Checkpoint I; local mic enable only; no SPP/recording; bench use");
+  Serial.println("[MIC-LAB] v" FIRMWARE_VERSION "; local mic enable only; no SPP/recording; bench use");
 #endif
   if(s.mic){if(!micPinsOk||!audioBuf||!startMic())toast("Mic init failed");}
-  Serial.printf("Boot: dev-I WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
+  Serial.printf("Boot: v" FIRMWARE_VERSION " WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
   Serial.printf("[AUDIO] manualGain=%d dB volume=%d%% notification=%d%% ceiling=%d dB\n",s.gain[s.mode],s.volume,s.notification,s.ceiling);
   Serial.printf("[AVRCP] preference=%s softwareCurve=%s\n",methodName(),s.volumeCurve?"dB":"Linear");
   Serial.printf("[UI] user mute=%d volume popup=%d; startup buttons guarded until release\n",muted,s.volumePopup);
@@ -1281,17 +1523,13 @@ void setup(){
 }
 void loop(){
   processButtons();serviceBT();uint32_t now=millis();servicePower(now);
-#ifdef SUPERSCOPE_MIC_LAB
-  serviceMicLab();
-#endif
-#ifdef SUPERSCOPE_SPECTRUM_LAB
-  if(!sleeping)serviceSpectrum(now);
-#endif
+  serviceAnalysis(millis());
+  serviceMicMetrics();
+  serviceVisualization(millis());
 #ifdef SUPERSCOPE_RECORD_LAB
   serviceRecordLab(now);
 #endif
   uint32_t lim=limiterCount.load();if(lim!=limiterLast){limiterLast=lim;limiterAt=now;limiterRecent=true;}else if(limiterRecent&&now-limiterAt>=1000)limiterRecent=false;
-  companionSettings.observe(sscontrol::capture(s,muted,audioTestEnabled.load()));
   #ifdef SUPERSCOPE_COMPANION_LAB
   serviceCompanionLab();
 #endif

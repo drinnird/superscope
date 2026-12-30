@@ -9,6 +9,7 @@ struct Settings {
   bool bt=true, reconnect=true, scanBoot=true, allDevices=true;
   bool chime=true, reconnectChime=true;
   bool volumePopup=true;
+  int visualResolution=1; // Low, Medium (default), High
   bool demo=true, mic=MIC_ENABLED_DEFAULT, wide=false, reverse=false, inverted=false;
   int scanSec=30, retries=0, brightness=70, mode=0, ceiling=24; // zero = continuous
   bool autoOff=true, powerBeeps=true, wakeReconnect=true;
@@ -65,6 +66,7 @@ constexpr Descriptor schema[]={
   {"volume_method",0,2,false,true,Policy::Live},
   {"software_volume_curve",0,1,false,true,Policy::Live},
   {"volume_popup",0,1,true,true,Policy::Live},
+  {"visual_resolution",0,2,false,true,Policy::Live},
 };
 constexpr size_t count=sizeof(schema)/sizeof(schema[0]);
 struct Snapshot { int value[count]{}; };
@@ -108,7 +110,7 @@ inline Snapshot capture(const Settings& s,bool muted,bool test){Snapshot x;
   x.value[36]=test;
   x.value[37]=s.volume;
   x.value[38]=s.notification;
-  x.value[39]=s.volumeMethod; x.value[40]=s.volumeCurve; x.value[41]=s.volumePopup;
+  x.value[39]=s.volumeMethod; x.value[40]=s.volumeCurve; x.value[41]=s.volumePopup; x.value[42]=s.visualResolution;
   return x;
 }
 inline bool equal(const Snapshot& a,const Snapshot& b){for(size_t i=0;i<count;++i)if(a.value[i]!=b.value[i])return false;return true;}
@@ -152,7 +154,7 @@ inline void materialize(const Snapshot& x,Settings& s,bool& muted){
   muted=x.value[35];
   s.volume=x.value[37];
   s.notification=x.value[38];
-  s.volumeMethod=x.value[39]; s.volumeCurve=x.value[40]; s.volumePopup=x.value[41];
+  s.volumeMethod=x.value[39]; s.volumeCurve=x.value[40]; s.volumePopup=x.value[41]; s.visualResolution=x.value[42];
 }
 struct Edit {const char* key; int value;};
 struct Backend {

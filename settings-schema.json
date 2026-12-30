@@ -1,6 +1,6 @@
 {
   "protocol_version": 1,
-  "schema_version": 4,
+  "schema_version": 5,
   "baseline": "0.1.6",
   "transport": "not enabled; planned authenticated Classic SPP",
   "mode_order": [
@@ -544,6 +544,25 @@
       "policy": "live",
       "kind": "boolean",
       "menu_choices": null
+    },
+    {
+      "key": "visual_resolution",
+      "min": 0,
+      "max": 2,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        0,
+        1,
+        2
+      ],
+      "default": 1,
+      "labels": [
+        "Low",
+        "Medium",
+        "High"
+      ]
     }
   ],
   "future_settings": [

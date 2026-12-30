@@ -41,13 +41,13 @@ struct Endpoint {
     if(!strcmp(c.op,"hello")){
       if(!match(c,OP|PROTOCOL)){r.error("INVALID_REQUEST");return;}
       if(c.protocol!=1){reset();r.error("UNSUPPORTED_PROTOCOL");return;}
-      greeted=true;r.append("{\"protocol\":1,\"schema_version\":4,\"boot_session\":\"%s\",\"schema_pages\":%u,\"capabilities\":[\"get_schema\",\"get_state\",\"set\"],\"recording\":false}",token,pages);
+      greeted=true;r.append("{\"protocol\":1,\"schema_version\":5,\"boot_session\":\"%s\",\"schema_pages\":%u,\"capabilities\":[\"get_schema\",\"get_state\",\"set\"],\"recording\":false}",token,pages);
     }else if(!greeted){r.error("HELLO_REQUIRED");return;}
     else if(!strcmp(c.op,"get_state")){
       if(!match(c,OP)){r.error("INVALID_REQUEST");return;}state(r,b,token);
     }else if(!strcmp(c.op,"get_schema")){
       if(!match(c,OP|PAGE)||c.page>=pages){r.error("INVALID_REQUEST");return;}
-      r.append("{\"page\":%lu,\"pages\":%u,\"schema_version\":4,\"settings\":[",(unsigned long)c.page,pages);
+      r.append("{\"page\":%lu,\"pages\":%u,\"schema_version\":5,\"settings\":[",(unsigned long)c.page,pages);
       size_t first=c.page*pageSize;
       for(size_t i=first;i<sscontrol::count&&i<first+pageSize;i++){
         const auto& d=sscontrol::schema[i];r.append("%s{\"key\":\"%s\",\"kind\":\"%s\",\"min\":%d,\"max\":%d,\"persistent\":%s,\"policy\":\"%s\"}",i==first?"":",",d.key,d.boolean?"boolean":"integer",d.min,d.max,d.persistent?"true":"false",policy(d.policy));

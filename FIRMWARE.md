@@ -1,3 +1,19 @@
+> **Current release v0.2.5:** [Release notes](RELEASE-v0.2.5.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Persistent Low/Medium/High visualization resolution, schema 5 (43 settings), fixed-scale approximately time-aligned pulmonary graphs and standard capture/performance diagnostics. Automatic GitHub releases and Windows flasher retained. Earlier instructions are historical if conflicting.
+
+# Superscope v0.2.1 — acoustic analysis expansion
+
+Current instructions: [RELEASE-v0.2.1.md](RELEASE-v0.2.1.md). Adds vascular periodicity, unlabeled cardiac peak spacings, rolling bowel candidate counts and offline annotated WAV replay. Automatic GitHub releases and Windows flasher retained. Synthetic tests and their CI steps stay until pre-MEMS DSP implementation is complete, then archive them outside the lean firmware tree; retain runtime safety and integrity checks. Physical MEMS and real dataset validation pending. Earlier release/checkpoint instructions below are historical.
+
+# Superscope v0.2.0 — initial live acoustic analysis
+
+Current instructions: [RELEASE-v0.2.0.md](RELEASE-v0.2.0.md). Standard firmware now includes cardiac/respiratory periodicity estimates and bowel candidate counts from raw microphone PCM, with fixed analysis bands and bounded features. Synthetic testing only; no clinical validation. Automatic main-branch releases and the existing flasher remain unchanged. The mic remains OFF by default.
+
+# Superscope v0.1.9 — efficiency and architecture audit
+
+Current instructions: [RELEASE-v0.1.9.md](RELEASE-v0.1.9.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+
+## Historical documentation
+
 > **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
 
 > **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
@@ -146,3 +162,12 @@ The independent `tdisplay_mic_lab` variant enables a modular block processor and
 ## Checkpoint G
 
 All builds now release GPIO26 RTC hold on boot, establish clock low while disabled, and hold clock low during deep sleep. DATA remains GPIO25 input, VDD regulated 3.3 V. Warm-up discards at least 100 ms before live PCM; USB recording requires readiness. Actual current unmeasured. See [CHECKPOINT-G.md](CHECKPOINT-G.md) for isolated FFT lab and validation gates.
+
+### v0.2.2 acoustic event candidates
+Pulmonary live analysis adds cumulative T (sustained tonal candidates) and X (brief transient candidates) counters; EST means unvalidated estimates. These are independent of volume/gain and not identified as confirmed wheezes or crackles. The serial `[ANALYSIS]` line and offline replay CSV now expose `tonal`, `transient`, and rejected artifact frame counts. A discontinuity or invalid capture still resets the analysis; rejected strong out-of-band frames break pending events and periodicity windows without counting as valid observation time. See RELEASE-v0.2.2.md for thresholds and limitations.
+
+## v0.2.3 live DSP update
+Standard release now uses live waveform/FFT (not only spectrum bench). See RELEASE-v0.2.3.md for quality reason codes, provisional averaged cardiac and respiratory phase templates, memory costs, stale-data behavior and physical acceptance. Mic OFF by default; no new persistent settings. Prior checkpoint/bench descriptions are historical.
+
+## v0.2.4 pulmonary display
+Pulmonary: fixed-scale FFT colors and 11-second rolling acoustic RMS envelope (100-2500 Hz, -90 to 0 dBFS). See RELEASE-v0.2.4.md. No ACT/Q, A/B duration, or direction display. Other waveform modes unchanged. No cross-site comparison.

@@ -1,3 +1,19 @@
+> **Current release v0.2.5:** [Release notes](RELEASE-v0.2.5.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Persistent Low/Medium/High visualization resolution, schema 5 (43 settings), fixed-scale approximately time-aligned pulmonary graphs and standard capture/performance diagnostics. Automatic GitHub releases and Windows flasher retained. Earlier instructions are historical if conflicting.
+
+# Superscope v0.2.4 - fixed-scale pulmonary visualization
+
+Current instructions: [RELEASE-v0.2.4.md](RELEASE-v0.2.4.md). Adds a fixed-scale live pulmonary intensity envelope alongside the fixed-color spectrum. Removes pulmonary ACT/Q, A/B duration and direction display; retains internal cycle processing. Automatic releases and Windows flasher retained. Keep synthetic tests until pre-MEMS DSP implementation is complete, then archive separately. Hardware and annotated dataset validation pending.
+
+# Superscope v0.2.0 — initial live acoustic analysis
+
+Current instructions: [RELEASE-v0.2.0.md](RELEASE-v0.2.0.md). Standard firmware now includes cardiac/respiratory periodicity estimates and bowel candidate counts from raw microphone PCM, with fixed analysis bands and bounded features. Synthetic testing only; no clinical validation. Automatic main-branch releases and the existing flasher remain unchanged. The mic remains OFF by default.
+
+# Superscope v0.1.9 — efficiency and architecture audit
+
+Current instructions: [RELEASE-v0.1.9.md](RELEASE-v0.1.9.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+
+## Historical documentation
+
 > **Checkpoint I CI fix:** Automatic bench builds run on pushes to `main` and `superscope-dev`, or manually through Actions. Six firmware artifacts are produced on successful builds; no release is published. If using an existing repository, ensure the old publishing workflow `.github/workflows/superscope-release.yml` is disabled or removed before committing experimental source. The workflow and packaging script must be in the repository root under `.github/`. Earlier branch restrictions and release instructions below are historical.
 
 > **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
