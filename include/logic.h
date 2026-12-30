@@ -133,3 +133,14 @@ inline int16_t warningNote(unsigned frame,unsigned fs){
 }
 // Add the alert after listening gain, reserve headroom when necessary.
 inline int16_t mixWarning(int16_t base,int16_t alert){return limitedPCM((float)base+alert);}
+
+// Global digital listening attenuation. Never increases signal above the peak limit.
+inline int stepVolume(int current,int delta){return std::max(0,std::min(100,current+delta));}
+struct ListeningLevel {
+  float level=0;
+  void reset(){level=0;}
+  float nextScale(float target){level+=(target-level)*.001f;return level;}
+  float next(int pct){return nextScale(std::max(0,std::min(100,pct))*.01f);}
+};
+// 30% corresponds to the original chime amplitude. Independent of listening gain/volume.
+inline int16_t notificationPCM(int16_t sample,int pct){return limitedPCM(sample*(std::max(0,std::min(50,pct))/30.0f));}

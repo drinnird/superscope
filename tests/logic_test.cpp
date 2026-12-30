@@ -68,4 +68,19 @@ int main(){
   assert(warningNote(fs,fs)==0&&warningNote(fs*215/100,fs)==0);
   assert(mixWarning(1234,0)==1234&&mixWarning(1000,500)==1500);
   puts("PASS: inactivity timeout, reset/cancel, countdown, rollover, retry delays, six-beep envelope and mixed limiter");
+  ListeningLevel vol;assert(stepVolume(0,-5)==0&&stepVolume(100,5)==100&&stepVolume(20,5)==25);
+  assert(vol.next(100)>0&&vol.level<.01f);
+  for(int i=0;i<20000;i++)vol.next(50);
+  assert(fabsf(vol.level-.5f)<.001f);
+  assert(abs((int)limitedPCM(8192*vol.level)-4096)<=2);
+  for(int i=0;i<20000;i++)vol.next(0);
+  assert(limitedPCM(8192*vol.level)==0);
+  vol.reset();assert(vol.level==0);
+  assert(notificationPCM(1024,30)==1024&&notificationPCM(1024,0)==0);
+  assert(notificationPCM(1024,50)<=1707);
+  assert(abs((int)mixWarning(8192,notificationPCM(1024,50)))<=8192);
+  AudioTestLoop ref;ref.setGain(30);ListeningLevel v20,v100;int p20=0,p100=0;
+  for(unsigned i=0;i<period*2;i++){int16_t sample=ref.next(fs);p20=std::max(p20,abs((int)limitedPCM(sample*v20.next(20))));p100=std::max(p100,abs((int)limitedPCM(sample*v100.next(100))));}
+  assert(p100>7000&&p100<=8192&&p20>1300&&p20<1700&&p100>p20*4.9&&p100<p20*5.1);
+  puts("PASS: independent volume ramp, zero and max, notification scale, reference melody volume ratio");
 }

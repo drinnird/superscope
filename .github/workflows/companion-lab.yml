@@ -1,0 +1,39 @@
+name: Superscope companion bench build (no release)
+on:
+  workflow_dispatch:
+  push:
+    branches: [superscope-dev]
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [tdisplay, tdisplay_companion_lab, tdisplay_spp_lab, tdisplay_mic_lab, tdisplay_record_lab, tdisplay_spectrum_lab]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sh test.sh
+      - run: |
+          python -m pip install platformio==6.1.18
+          pio run -e ${{ matrix.env }}
+      - name: Package checked experimental firmware (never publish)
+        run: |
+          python .github/scripts/package_firmware.py --build .pio/build/${{ matrix.env }} --output bench-dist
+          mv bench-dist/Superscope-Firmware-ESP32.zip bench-dist/Superscope-${{ matrix.env }}-EXPERIMENTAL.zip
+          rm bench-dist/Superscope-Firmware-ESP32.zip.sha256
+          (cd bench-dist && sha256sum Superscope-${{ matrix.env }}-EXPERIMENTAL.zip > Superscope-${{ matrix.env }}-EXPERIMENTAL.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: superscope-${{ matrix.env }}-not-release
+          path: |
+            bench-dist/*
+          if-no-files-found: error
+          include-hidden-files: true

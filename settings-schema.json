@@ -1,0 +1,720 @@
+{
+  "protocol_version": 1,
+  "schema_version": 3,
+  "baseline": "0.1.6",
+  "transport": "not enabled; planned authenticated Classic SPP",
+  "mode_order": [
+    "cardiac",
+    "pulmonary",
+    "bowel",
+    "vascular",
+    "wideband"
+  ],
+  "settings": [
+    {
+      "key": "bluetooth_enabled",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "local_confirmation_reboot",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "microphone_enabled",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "local_confirmation_reboot",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "auto_reconnect",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "scan_on_first_boot",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "discover_all_devices",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "connection_chime",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "reconnect_chime",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "demo_display",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "wideband_override",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "reverse_buttons",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "rotate_display",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "auto_power_off",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "warning_beeps",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "reconnect_on_wake",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "scan_seconds",
+      "min": 15,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        15,
+        30,
+        60
+      ]
+    },
+    {
+      "key": "retry_limit",
+      "min": 0,
+      "max": 10,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        0,
+        1,
+        3,
+        5,
+        10
+      ]
+    },
+    {
+      "key": "brightness_pct",
+      "min": 10,
+      "max": 100,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null
+    },
+    {
+      "key": "mode",
+      "min": 0,
+      "max": 4,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null
+    },
+    {
+      "key": "gain_ceiling_db",
+      "min": 0,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        12,
+        18,
+        24,
+        30,
+        40,
+        50,
+        60
+      ],
+      "default": 24
+    },
+    {
+      "key": "idle_minutes",
+      "min": 1,
+      "max": 10,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null
+    },
+    {
+      "key": "gain_db.0",
+      "min": 0,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null,
+      "default": 20
+    },
+    {
+      "key": "gain_db.1",
+      "min": 0,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null,
+      "default": 20
+    },
+    {
+      "key": "gain_db.2",
+      "min": 0,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null,
+      "default": 20
+    },
+    {
+      "key": "gain_db.3",
+      "min": 0,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null,
+      "default": 20
+    },
+    {
+      "key": "gain_db.4",
+      "min": 0,
+      "max": 60,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": null,
+      "default": 20
+    },
+    {
+      "key": "high_pass_hz.0",
+      "min": 10,
+      "max": 150,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        10,
+        20,
+        30,
+        50,
+        100,
+        150
+      ]
+    },
+    {
+      "key": "high_pass_hz.1",
+      "min": 10,
+      "max": 150,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        10,
+        20,
+        30,
+        50,
+        100,
+        150
+      ]
+    },
+    {
+      "key": "high_pass_hz.2",
+      "min": 10,
+      "max": 150,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        10,
+        20,
+        30,
+        50,
+        100,
+        150
+      ]
+    },
+    {
+      "key": "high_pass_hz.3",
+      "min": 10,
+      "max": 150,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        10,
+        20,
+        30,
+        50,
+        100,
+        150
+      ]
+    },
+    {
+      "key": "high_pass_hz.4",
+      "min": 10,
+      "max": 150,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        10,
+        20,
+        30,
+        50,
+        100,
+        150
+      ]
+    },
+    {
+      "key": "low_pass_hz.0",
+      "min": 200,
+      "max": 8000,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        200,
+        500,
+        800,
+        1500,
+        2000,
+        4000,
+        6000,
+        8000
+      ]
+    },
+    {
+      "key": "low_pass_hz.1",
+      "min": 200,
+      "max": 8000,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        200,
+        500,
+        800,
+        1500,
+        2000,
+        4000,
+        6000,
+        8000
+      ]
+    },
+    {
+      "key": "low_pass_hz.2",
+      "min": 200,
+      "max": 8000,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        200,
+        500,
+        800,
+        1500,
+        2000,
+        4000,
+        6000,
+        8000
+      ]
+    },
+    {
+      "key": "low_pass_hz.3",
+      "min": 200,
+      "max": 8000,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        200,
+        500,
+        800,
+        1500,
+        2000,
+        4000,
+        6000,
+        8000
+      ]
+    },
+    {
+      "key": "low_pass_hz.4",
+      "min": 200,
+      "max": 8000,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        200,
+        500,
+        800,
+        1500,
+        2000,
+        4000,
+        6000,
+        8000
+      ]
+    },
+    {
+      "key": "mute",
+      "min": 0,
+      "max": 1,
+      "storage": "session",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "audio_test_loop",
+      "min": 0,
+      "max": 1,
+      "storage": "session",
+      "policy": "action_only",
+      "kind": "boolean",
+      "menu_choices": null
+    },
+    {
+      "key": "volume_pct",
+      "min": 0,
+      "max": 100,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        0,
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35,
+        40,
+        45,
+        50,
+        55,
+        60,
+        65,
+        70,
+        75,
+        80,
+        85,
+        90,
+        95,
+        100
+      ],
+      "default": 20
+    },
+    {
+      "key": "notification_volume_pct",
+      "min": 0,
+      "max": 50,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        0,
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35,
+        40,
+        45,
+        50
+      ],
+      "default": 30
+    },
+    {
+      "key": "volume_method",
+      "min": 0,
+      "max": 2,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        0,
+        1,
+        2
+      ],
+      "enum_labels": {
+        "0": "Auto",
+        "1": "Native",
+        "2": "Software"
+      }
+    },
+    {
+      "key": "software_volume_curve",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "integer",
+      "menu_choices": [
+        0,
+        1
+      ],
+      "enum_labels": {
+        "0": "Linear",
+        "1": "dB (-40 dB range)"
+      }
+    }
+  ],
+  "future_settings": [
+    {
+      "key": "noise_reduction",
+      "status": "not implemented"
+    },
+    {
+      "key": "noise_reduction_strength",
+      "status": "future"
+    },
+    {
+      "key": "earbud_absolute_volume",
+      "status": "capability dependent"
+    }
+  ],
+  "actions": [
+    {
+      "name": "discover_earbuds",
+      "policy": "authorized",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "stop_discovery",
+      "policy": "authorized",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "select_earbuds",
+      "policy": "local_confirmation",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "reconnect_earbuds",
+      "policy": "authorized",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "disconnect_earbuds",
+      "policy": "authorized",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "forget_earbuds",
+      "policy": "local_confirmation",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "play_test_melody",
+      "policy": "authorized_stream_unmuted",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "set_audio_test_loop",
+      "policy": "authorized_stream_unmuted_to_enable",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "restore_filter",
+      "policy": "authorized",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "restore_audio_defaults",
+      "policy": "future",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "change_microphone_enabled",
+      "policy": "local_confirmation_reboot",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "change_bluetooth_enabled",
+      "policy": "local_confirmation_reboot",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "power_off",
+      "policy": "local_confirmation_then_countdown",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "restart",
+      "policy": "local_confirmation",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "factory_reset",
+      "policy": "local_confirmation",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "pair_phone",
+      "policy": "local_only",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "forget_phone",
+      "policy": "local_confirmation",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "record_start",
+      "policy": "future_authorized_explicit",
+      "remote_dispatch": "not implemented"
+    },
+    {
+      "name": "record_stop",
+      "policy": "future_authorized_session",
+      "remote_dispatch": "not implemented"
+    }
+  ],
+  "read_only": [
+    "firmware_version",
+    "protocol_version",
+    "schema_version",
+    "boot_session",
+    "settings_rev",
+    "wifi_driver_initialized",
+    "wifi_radio_off",
+    "ble_off",
+    "output_ceiling_dbfs",
+    "warning_countdown_seconds",
+    "noise_reduction_available",
+    "bt_status",
+    "saved_bond",
+    "last_link_event",
+    "connect_attempt",
+    "connect_time_ms",
+    "idle_seconds",
+    "wake_cause",
+    "bt_last_error",
+    "wifi_error",
+    "mic_driver",
+    "mic_error",
+    "pcm_rate_hz",
+    "input_dbfs",
+    "input_clips",
+    "audio_underruns",
+    "audio_overruns",
+    "bt_event_drops",
+    "free_heap_bytes",
+    "uptime_seconds",
+    "earbud_identity",
+    "discovered_devices",
+    "recording_state",
+    "recording_capabilities",
+    "companion_state",
+    "limiter_activity",
+    "battery_status",
+    "signal_quality",
+    "contact_estimate",
+    "limiter_samples",
+    "active_volume_method",
+    "avrcp_volume_capability",
+    "avrcp_status",
+    "confirmed_earbud_volume_pct",
+    "volume_command_pending"
+  ],
+  "read_only_availability": {
+    "local_only": [
+      "limiter_activity",
+      "limiter_samples",
+      "settings_rev",
+      "active_volume_method",
+      "avrcp_volume_capability",
+      "avrcp_status",
+      "confirmed_earbud_volume_pct",
+      "volume_command_pending"
+    ],
+    "future": [
+      "boot_session",
+      "recording_state",
+      "recording_capabilities",
+      "companion_state",
+      "battery_status",
+      "signal_quality",
+      "contact_estimate"
+    ],
+    "remote_transport": "not implemented"
+  }
+}
