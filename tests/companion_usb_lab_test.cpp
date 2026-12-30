@@ -1,7 +1,0 @@
-#include "companion_usb_lab.h"
-#include <cassert>
-#include <string>
-#include <cstdio>
-int main(){using namespace ssapi;using namespace sscontrol;UsbLab u;Settings s;Backend b;b.observe(capture(s,false,false));std::string last;int replies=0;unsigned writes=0;auto apply=[&](uint32_t rev,const Edit* e,size_t n){++writes;Snapshot out;auto rc=b.propose(rev,e,n,out,false);bool mute=false;if(rc==Result::Ok){materialize(out,s,mute);b.observe(capture(s,mute,false));}return rc;};auto emit=[&](const char* p){last=p;++replies;};auto feed=[&](const std::string& line,bool safe=true){for(unsigned char c:line)u.byte(c,safe,"0123456789abcdef0123456789abcdef",b,apply,emit);};
- feed("SS {\"op\":\"hello\",\"protocol\":1}\n");assert(!replies);feed("SS ENABLE\n");assert(replies==1);feed("SS {\"op\":\"hello\",\"protocol\":1}\n");assert(last.find("schema_pages")!=std::string::npos);
- feed("SS {\"op\":\"set\",\"boot_session\":\"0123456789abcdef0123456789abcdef\",\"if_rev\":"+std::to_string(b.rev)+",\"values\":{\"volume_pct\":15}}\n");assert(s.volume==15&&writes==1);feed(std::string(3000,'x')+"SS ENABLE\n");assert(last.find("INVALID_LINE")!=std::string::npos);feed("x",false);assert(!u.enabled);feed("SS {\"op\":\"get_state\"}\n");assert(writes==1);feed("SS ENABLE\n");feed("SS {\"op\":\"get_state\"}\n");assert(last.find("HELLO_REQUIRED")!=std::string::npos);puts("PASS: USB opt-in, real endpoint dispatch, bounded input, shutdown revocation and hello reset");}

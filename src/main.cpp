@@ -64,7 +64,8 @@ uint8_t saved[6]={}; String savedName; bool hasSaved=false;
 ssbt::Catalog savedPeers;
 bool reconnectPaused=false;
 // Compatibility options are local-only; defaults preserve the verified path.
-bool compatNoAvrc=false,compatCompare=false;
+bool compatNoAvrc=false,compatCompare=false,compatPortableCod=false;
+bool portableCodRequested=false;
 bool sdpArmed=false,sdpPending=false,sdpTimedOut=false,sdpResult=false;
 uint32_t sdpAt=0;uint8_t sdpPeer[6]={};
 
@@ -113,9 +114,10 @@ void load(){
   savedName=prefs.isKey("peername")?prefs.getString("peername",""):String();
   reconnectPaused=prefs.getBool("btpause",false);
   compatNoAvrc=prefs.getBool("btnoavrc",false);compatCompare=prefs.getBool("btcompare",false);
+  compatPortableCod=prefs.getBool("btportcod",false);
 #ifdef SUPERSCOPE_SPP_LAB
   // The SPP lab has its own security gate; do not mix experimental settings.
-  compatNoAvrc=false;compatCompare=false;
+  compatNoAvrc=false;compatCompare=false;compatPortableCod=false;
 #endif
   if(prefs.isKey("peers1")&&prefs.getBytesLength("peers1")==sizeof(savedPeers)){
     if(prefs.getBytes("peers1",&savedPeers,sizeof(savedPeers))!=sizeof(savedPeers)||!savedPeers.valid())savedPeers=ssbt::Catalog{};
@@ -748,6 +750,42 @@ bool initBT(){
 void logLocalCod(){esp_bt_cod_t cod{};esp_err_t rc=esp_bt_gap_get_cod(&cod);
   if(rc==ESP_OK)Serial.printf("[BT-DIAG] local CoD major=0x%02X minor=0x%02X service=0x%03X raw=0x%06X\n",unsigned(cod.major),unsigned(cod.minor),unsigned(cod.service),unsigned((cod.service<<13)|(cod.major<<8)|(cod.minor<<2)));
   else Serial.printf("[BT-DIAG] local CoD read: %s\n",esp_err_to_name(rc));}
+// Set only major/minor; do not claim additional Bluetooth profiles or services.
+// IDF 4.4.7 requires CoD changes after profile initialization. The request is
+// asynchronous: verify the readback before authorizing a connection in this mode.
+void requestPortableCod(){
+  if(!compatPortableCod||sleeping)return;
+  esp_bt_cod_t cod{};cod.major=ssbt::PortableAudioMajor;cod.minor=ssbt::PortableAudioMinor;
+  esp_err_t rc=esp_bt_gap_set_cod(cod,ESP_BT_SET_COD_MAJOR_MINOR);
+  portableCodRequested=rc==ESP_OK;
+  Serial.printf("[BT-DIAG] Portable Audio CoD request: %s (readback required before A2DP)\n",esp_err_to_name(rc));
+}
+bool verifyPortableCod(){
+  if(!compatPortableCod)return true;
+  esp_bt_cod_t cod{};const esp_err_t rc=esp_bt_gap_get_cod(&cod);
+  const bool ok=portableCodRequested&&rc==ESP_OK&&ssbt::portableAudioClass(cod.major,cod.minor);
+  Serial.printf("[BT-DIAG] Portable Audio CoD verified=%d read=%s major=0x%02X minor=0x%02X\n",ok,esp_err_to_name(rc),unsigned(cod.major),unsigned(cod.minor));
+  if(!ok){btError="CoD not verified";btStatus="CoD check failed";toast(btError);}
+  return ok;
+}
+void logSdkTraceConfig(){
+  // Report SDK build-time thresholds; do not enable raw HCI/key logging.
+#ifdef CONFIG_BT_LOG_AVDT_TRACE_LEVEL
+  Serial.printf("[BT-DIAG] SDK AVDT trace level=%d\n",CONFIG_BT_LOG_AVDT_TRACE_LEVEL);
+#else
+  Serial.println("[BT-DIAG] SDK AVDT trace level unavailable");
+#endif
+#ifdef CONFIG_BT_LOG_L2CAP_TRACE_LEVEL
+  Serial.printf("[BT-DIAG] SDK L2CAP trace level=%d\n",CONFIG_BT_LOG_L2CAP_TRACE_LEVEL);
+#else
+  Serial.println("[BT-DIAG] SDK L2CAP trace level unavailable");
+#endif
+#ifdef CONFIG_BT_LOG_BTM_TRACE_LEVEL
+  Serial.printf("[BT-DIAG] SDK BTM trace level=%d\n",CONFIG_BT_LOG_BTM_TRACE_LEVEL);
+#else
+  Serial.println("[BT-DIAG] SDK BTM trace level unavailable");
+#endif
+}
 void setConnectable(bool enabled){btStep("Connectable policy",esp_bt_gap_set_scan_mode(enabled?ESP_BT_CONNECTABLE:ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE));}
 void disconnectBT();
 void clearCompare(){comparePending=false;compareCode=0;if(page==Page::SspConfirm)go(compareOrigin);}
@@ -782,6 +820,7 @@ void connectTarget(){
     if(!btStep("SDP query",esp_bt_gap_get_remote_services(sdpPeer))){sdpPending=false;btStatus="SDP request failed";}
     dirty=true;return;
   }
+  if(!verifyPortableCod()){authorize(nullptr);setConnectable(false);nextRetry=0;manualStop=true;pauseReconnect(true);dirty=true;return;}
   authorize(target);setConnectable(true);connecting=true;connectAt=millis();connectDeadline=connectAt+22000;lastAuthAt=0;authSuccesses=0;a2dpEstablished=false;btStatus="Connecting";dirty=true;
   if(attempts<1000000)attempts++;Serial.printf("[BT %lu] attempt=%d peer=%s name=%s bond=%s\n",(unsigned long)connectAt,attempts,mac(target).c_str(),targetName.c_str(),peerBond(target));
   Serial.printf("[BT-DIAG] selected peer=%s catalog=%d preferred=%d SSP=%s AVRCP-init=%d\n",mac(target).c_str(),savedPeers.find(target)>=0,hasSaved&&ssbt::same(saved,target),compatCompare?"DisplayYesNo":"Just Works",rcInitialized);
@@ -892,7 +931,7 @@ void handleBt(const BtEvent& e){
       Serial.printf("[BT-DIAG] SSP comparison requested peer=%s; waiting for local confirmation\n",mac(e.addr).c_str());break;
     case KEY_NOTICE:Serial.printf("[BT-DIAG] SSP %s peer=%s (passkey not logged; entry unsupported)\n",e.a==1?"passkey notification":"passkey entry rejected",mac(e.addr).c_str());break;
     case PROFILE_READY:btReady=true;profileAt=0;btError="None";btStatus="Ready";Serial.println("[BT] A2DP profile ready");
-      logLocalCod();importBonds();logBonds();manualStop=reconnectPaused;if(hasSaved&&!manualStop&&s.reconnect&&(!wokeFromSleep||s.wakeReconnect)&&!sleeping){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}else if(!hasSaved&&s.scanBoot&&!sleeping&&!manualStop)beginScan();break;
+      logLocalCod();logSdkTraceConfig();requestPortableCod();importBonds();logBonds();manualStop=reconnectPaused;if(hasSaved&&!manualStop&&s.reconnect&&(!wokeFromSleep||s.wakeReconnect)&&!sleeping){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}else if(!hasSaved&&s.scanBoot&&!sleeping&&!manualStop)beginScan();break;
     case PROFILE_DOWN:btReady=false;Serial.println("[BT] A2DP profile stopped");break;
     case SCAN_STARTED:Serial.printf("[BT %lu] inquiry started\n",(unsigned long)millis());scanning=true;btStatus="Discovering";break;
     case SCAN_STOPPED:Serial.printf("[BT %lu] inquiry ended; %u devices\n",(unsigned long)millis(),(unsigned)devices.size());scanning=false;if(pendingConnect)connectTarget();else btStatus="Scan complete";break;
@@ -1065,11 +1104,12 @@ Row menuRow(int index,int& count){
       }
     }
     case Page::BtCompat:
-      count=4;switch(index){
+      count=5;switch(index){
         case 0:return {"SDP next selection",sdpPending?"Busy":onOff(sdpArmed)};
         case 1:return {"AVRCP controller",compatNoAvrc?"Off*":"On*"};
         case 2:return {"SSP comparison",compatCompare?"On*":"Off*"};
-        case 3:return {"Back",""};default:return {};
+        case 3:return {"Portable audio CoD",compatPortableCod?"On*":"Off*"};
+        case 4:return {"Back",""};default:return {};
       }
     case Page::SspConfirm:{count=3;switch(index){case 0:return {"Reject",""};case 1:return {"Accept matching code",""};case 2:return {"Back",""};default:return {};}}
     case Page::Audio: {
@@ -1283,8 +1323,8 @@ void activate(){
 #else
       if(cursor==0){if(!btReady||sdpPending||connected||connecting||disconnectPending||scanning||forgetPending||(settleUntil&&int32_t(millis()-settleUntil)<0)){toast("Disconnect first; wait until idle");break;}
         sdpArmed=!sdpArmed;manualStop=true;pauseReconnect(true);nextRetry=0;authorize(nullptr);setConnectable(false);toast(sdpArmed?"Select device to probe SDP":"SDP probe disarmed");}
-      else if(cursor==1||cursor==2){if(sdpPending||connected||connecting||disconnectPending||scanning||forgetPending){toast("Disconnect first; wait until idle");break;}
-        const char* key=cursor==1?"btnoavrc":"btcompare";bool value=cursor==1?!compatNoAvrc:!compatCompare;
+      else if(cursor==1||cursor==2||cursor==3){if(sdpPending||connected||connecting||disconnectPending||scanning||forgetPending){toast("Disconnect first; wait until idle");break;}
+        const char* key=cursor==1?"btnoavrc":cursor==2?"btcompare":"btportcod";bool value=cursor==1?!compatNoAvrc:cursor==2?!compatCompare:!compatPortableCod;
         if(!prefs.putBool(key,value)){toast("Option save failed");break;}pauseReconnect(true);Serial.printf("[BT-DIAG] %s=%d; restarting\n",key,value);restart();}
       break;
 #endif

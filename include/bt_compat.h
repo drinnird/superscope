@@ -2,6 +2,9 @@
 #include <stdint.h>
 #include <string.h>
 namespace ssbt {
+// Bluetooth SIG Audio/Video major class and Portable Audio minor class.
+constexpr unsigned PortableAudioMajor=4, PortableAudioMinor=7;
+inline bool portableAudioClass(unsigned major,unsigned minor){return major==PortableAudioMajor&&minor==PortableAudioMinor;}
 // Match the Bluetooth base UUID in both common byte orders. The SDK logs raw
 // 128-bit bytes rather than assuming a display order.
 inline bool audioSinkUuid(unsigned len,uint32_t shortUuid,const uint8_t* raw=nullptr){
