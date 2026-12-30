@@ -59,3 +59,32 @@ inline int16_t limitedPCM(float x) {
   if(!isfinite(x))return 0;
   x=std::max(-8192.0f,std::min(8192.0f,x)); return (int16_t)x;
 }
+
+// Keep the overlay visible while the initiating key is down and for 1000 ms
+// after its debounced release. Unsigned elapsed arithmetic handles millis wrap.
+struct VolumePopup {
+  bool active=false, held=false, up=false; uint32_t released=0;
+  void show(bool isUp,bool u,bool d,uint32_t now){active=true;up=isUp;held=up?u:d;released=now;}
+  bool update(bool u,bool d,uint32_t now){
+    if(!active)return false;
+    if(held&&!(up?u:d)){held=false;released=now;return true;}
+    if(!held&&now-released>=1000){active=false;return true;}
+    return false;
+  }
+  bool visible(uint32_t now)const{return active&&(held||now-released<1000);}
+  void cancel(){active=held=false;}
+};
+// Original soft C5-E5-G5-C6 chime; no stored audio or external assets.
+// ~820 ms, fixed peak 1024 PCM (~-30 dBFS), independent of listening gain.
+inline int16_t connectionNote(unsigned frame,unsigned fs){
+  if(!fs)return 0;
+  const unsigned slot=fs*18/100;
+  if(!slot||frame>=fs*82/100)return 0;
+  unsigned note=std::min(3u,frame/slot), n=frame-note*slot;
+  unsigned duration=fs*(note==3?28:15)/100;
+  if(n>=duration)return 0;
+  const float freq[]={523.25f,659.25f,783.99f,1046.50f};
+  float attack=std::min(1.0f,n/(fs*.012f));
+  float decay=std::min(1.0f,(duration-n)/(fs*.045f));
+  return (int16_t)(1024.0f*attack*decay*sinf(6.28318530718f*freq[note]*n/fs));
+}

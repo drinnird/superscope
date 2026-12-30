@@ -25,5 +25,17 @@ int main(){
   float y=0;for(int i=0;i<44100;i++)y=hi.step(1000);assert(fabs(y)<1);
   float a=0;for(int i=0;i<44100;i++){float v=lo.step(1000*sinf(i*6.2831853f*100/44100));if(i>22050)a=std::max(a,fabsf(v));}assert(a>950&&a<1050);
   assert(limitedPCM(40000)==8192&&limitedPCM(-40000)==-8192);
-  puts("PASS: gestures, debounce, wraparound, filter sanity, digital ceiling");
+  VolumePopup popup;
+  popup.show(true,true,false,500);assert(popup.visible(5000));
+  assert(popup.update(false,false,5001));assert(popup.visible(6000));
+  assert(popup.update(false,false,6001));assert(!popup.visible(6001));
+  popup.show(false,false,true,7000);popup.update(false,false,7100);
+  popup.show(false,false,true,7500);popup.update(false,false,8000);
+  assert(popup.visible(8999));assert(popup.update(false,false,9000));
+  popup.show(true,false,false,UINT32_MAX-100);assert(popup.visible(898));assert(popup.update(false,false,899));
+  popup.show(true,true,false,0);popup.cancel();assert(!popup.visible(0));
+  int peak=0,nonzero=0;for(unsigned i=0;i<44100;i++){int v=connectionNote(i,44100);peak=std::max(peak,abs(v));if(v)nonzero++;}
+  assert(peak>900&&peak<=1024&&nonzero>20000);assert(connectionNote(0,44100)==0);
+  assert(connectionNote(44100*16/100,44100)==0);assert(connectionNote(44100*82/100,44100)==0);
+  puts("PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds");
 }

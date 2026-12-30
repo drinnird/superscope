@@ -1,4 +1,4 @@
-# ESP-Stethoscope v0.1.0 — T-Display bench/menu test
+# ESP-Stethoscope v0.1.1 — T-Display bench/menu test
 
 **Target:** original LilyGO TTGO T-Display ESP32 (ESP32-D0WDQ6, ST7789 135 x 240, 4 MB flash, no PSRAM). NOT T-Display-S3, T-QT, ESP32-C3 or ESP32-S3. Bluetooth Classic A2DP source is required.
 
@@ -20,12 +20,12 @@ pio run -e tdisplay -t upload
 pio device monitor -b 115200
 ```
 
-This project uses PlatformIO espressif32 6.9.0 (Arduino ESP32 2.0.17 / ESP-IDF 4.4.7), TFT_eSPI 2.5.43 and the framework's native Classic Bluetooth, Preferences/NVS, FreeRTOS and I2S/PDM drivers. No separate A2DP or PDM Arduino library needed. The huge_app partition is selected for Bluetooth application size; it does not offer dual-slot OTA. USB only, Wi-Fi never initialized. Do not substitute an ESP32-S3 board or Arduino core 3.x without porting the legacy APIs. An internet connection is needed on the **computer** for the first dependency download, not on the stethoscope.
+This project uses PlatformIO espressif32 6.9.0 (Arduino ESP32 2.0.17 / ESP-IDF 4.4.7), TFT_eSPI 2.5.43 and the framework's native Classic Bluetooth, Preferences/NVS, FreeRTOS and I2S/PDM drivers. No separate A2DP or PDM Arduino library needed. The huge_app partition is selected for Bluetooth application size; it does not offer dual-slot OTA. USB only, Wi-Fi initialized in NULL mode and stopped (never started). Do not substitute an ESP32-S3 board or Arduino core 3.x without porting the legacy APIs. An internet connection is needed on the **computer** for the first dependency download, not on the stethoscope.
 
 ## First boot and controls
 
-- Default: Bluetooth ON, BLE disabled, Wi-Fi never initialized, mic OFF, demo screen ON, cardiac mode, +0 dB gain, 70% brightness. First unpaired startup automatically starts a Classic Bluetooth inquiry.
-- Put earbuds into pairing mode (disconnect them from a phone if necessary). The on-device list initially shows `Stop discovery` and `Back`; discovered devices are appended. Use DOWN taps to move to your earbuds, hold UP to select, then move to `Connect selected` and hold UP to confirm. No automatic selection of unknown devices. A successful connection is saved; later boots attempt reconnection. When mic is OFF, A2DP sends **silence**; demo data is screen-only. Earbud pairing/security compatibility varies; BLE Audio-only earbuds are not supported.
+- Default: Bluetooth ON, BLE disabled, Wi-Fi initialized in NULL mode and stopped (never started), mic OFF, demo screen ON, cardiac mode, +0 dB gain, 70% brightness. First unpaired startup automatically starts a Classic Bluetooth inquiry.
+- Put earbuds into pairing mode (disconnect them from a phone if necessary). The on-device list initially shows `Stop discovery` and `Back`; discovered devices are appended. Use DOWN taps to move to your earbuds, hold UP to select, then move to `Connect selected` and hold UP to confirm. No automatic selection of unknown devices. A successful connection is saved; later boots attempt reconnection. When mic is OFF, A2DP sends **silence except for the original low-level connection/test chime**; demo data is screen-only. Earbud pairing/security compatibility varies; BLE Audio-only earbuds are not supported.
 - If your device does not appear, in Bluetooth settings change `Device filter` to `All`, then scan again. Class-of-device is a discovery hint, not a guarantee of A2DP support. Duplicate names can occur; device addresses are used internally. Only the most recently successfully connected device is remembered by this version; older Bluetooth bonds may remain until factory reset.
 - Hold both buttons for 1.5 seconds to leave pairing/settings and return to the listening screen. If you want to test without earbuds, use this immediately. Holding both at the listening screen opens settings. In settings, hold DOWN to go back.
 - With the intended screen facing you, USB-C at the right, UP is provisionally GPIO35 and DOWN GPIO0. The actual rotation and mapping must be verified on your board. Settings > Display & controls > Rotate 180 deg flips screen and button direction together; Reverse buttons swaps controls independently. If you cannot navigate because the assumed orientation is reversed, use the physical GPIO35 button as UP until you change settings.
@@ -39,16 +39,16 @@ This project uses PlatformIO espressif32 6.9.0 (Arduino ESP32 2.0.17 / ESP-IDF 4
 | Tap both | Mute/unmute | Back |
 | Hold both 1.5 s | Settings | Exit to listening |
 
-Hold threshold 500 ms; debounce 30 ms; chord window 120 ms. A long press does not also change modes. If changing gain per mode, startup/reconnection caps saved gain to +6 dB as a precaution. The 24 dB default gain ceiling and -12 dBFS fixed peak limit are engineering test settings, **not** a calibrated acoustic exposure limit.
+Hold threshold 500 ms; debounce 30 ms; chord window 120 ms. A long press does not also change modes. Volume popup stays while held and for one second after release; gain text is white. If changing gain per mode, startup/reconnection caps saved gain to +6 dB as a precaution. The 24 dB default gain ceiling and -12 dBFS fixed peak limit are engineering test settings, **not** a calibrated acoustic exposure limit.
 
 ## Menu coverage
 
-- Bluetooth: radio on/off (confirmed restart), discovery start/stop, 15/30/60 s target scan duration (Classic inquiry rounds to 1.28 s units), audio/all device filter, saved device, reconnect, disconnect, forget, auto reconnect, first-boot scan, retry limit. Reconnect attempts use 5 s intervals after disconnection. Unknown device pairing requires user selection and confirmation; some earbuds may require additional security handling.
+- Bluetooth: radio on/off (confirmed restart), discovery start/stop, 15/30/60 s target scan duration (Classic inquiry rounds to 1.28 s units), audio/all device filter, saved device, reconnect, disconnect, forget, auto reconnect, first-boot scan, retry limit, separate connection/reconnect chime settings, manual Play test melody. Reconnect attempts use 5 s intervals after disconnection. Unknown device pairing requires user selection and confirmation; some earbuds may require additional security handling.
 - Audio: mic toggle (confirmed restart; default OFF), mode filter/wideband override, gain ceiling, mute, fixed output limit. Noise reduction intentionally OFF and not implemented.
 - Mode filters: select mode, change high/low cutoffs, restore defaults. Changes affect real audio path when mic is enabled. Default Hz bands: cardiac 20–800, pulmonary 50–4000, bowel 20–2000, vascular 20–1500, wideband 20–8000.
 - Display & controls: brightness, 180 degree rotation, reverse buttons, demo screen toggle.
-- Diagnostics: actual BT status, mic driver status/error, configured PCM sample rate (not measured negotiated rate), input level, raw clip count, audio underruns/overruns, event drops, free heap, uptime.
-- System: firmware version, fixed Wi-Fi/BLE off, restart, confirmed factory reset (settings and bonds). Settings persist in NVS; changes saved after 1.5 s inactivity. No patient audio is recorded.
+- Diagnostics: actual BT status and stage errors, Wi-Fi init and radio status, mic driver status/error, configured PCM sample rate (not measured negotiated rate), input level, raw clip count, audio underruns/overruns, event drops, free heap, uptime.
+- System: firmware version, Wi-Fi init/off status and BLE off, restart, confirmed factory reset (settings and bonds). Settings persist in NVS; changes saved after 1.5 s inactivity. No patient audio is recorded.
 
 ## What's real vs demo?
 
@@ -86,7 +86,7 @@ With the microphone connected, Settings > Audio > Microphone > Enable & reboot. 
 - [ ] Hold each button: gain changes and mode does not change on release.
 - [ ] Hold both: settings; navigate, select, back, and exit.
 - [ ] Change brightness/filter, wait 2 seconds, restart; confirm settings persisted.
-- [ ] Put earbuds into pairing mode; scan, confirm selected device, check BT AUDIO status (silent by design).
+- [ ] Put earbuds into pairing mode; scan, confirm selected device, check BT AUDIO status (quiet test chime, then silence).
 - [ ] Disconnect/reconnect, forget and rescan, and verify pairing on next restart.
 - [ ] Check diagnostics: mic disabled, no input data, no unexpected resets.
 - [ ] Turn BT off in settings and verify after restart; turn it back on.
@@ -99,7 +99,7 @@ g++ -std=c++11 -Wall -Wextra -pedantic -Iinclude tests/logic_test.cpp -o logic_t
 ./logic_test
 ```
 
-This checks gesture sequencing, repeat timing, debounce, wraparound, biquad sanity, and digital output clipping only. It is not an ESP32 compile or a hardware test.
+This checks gesture sequencing, repeat timing, debounce, wraparound, biquad sanity, digital output clipping, overlay timing and chime sample bounds only. It is not an ESP32 compile or a hardware test.
 
 ## Reference documentation
 

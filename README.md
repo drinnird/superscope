@@ -1,4 +1,4 @@
-# Superscope — ESP32 acoustic stethoscope prototype
+# Superscope v0.1.1 / Windows flasher v1.1 — ESP32 acoustic stethoscope prototype
 
 ## Build without installing development software
 
@@ -6,15 +6,24 @@ Upload the **contents** of this source archive into the root of `https://github.
 
 Open https://github.com/drinnird/superscope/releases/latest after success. Download **SuperscopeFlasher-Windows-x64.zip**, extract it completely and open `SuperscopeFlasher.exe`. The app automatically discovers and downloads the latest compatible firmware. Optional manual firmware ZIP: **Superscope-Firmware-ESP32.zip**. SHA-256 sidecars are also published. Do not flash the source ZIP or flasher ZIP.
 
-Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Flash ESP32 and confirm. No mic is needed. Wi-Fi off, Bluetooth Classic on, initial discovery automatic, mic disabled by default, labeled demo UI. Hold both buttons to open settings; tap up/down to cycle modes, hold up/down for gain. Flashing requires a USB data cable; Windows may require a USB-UART driver. The initial update does not erase existing NVS unless you explicitly use Erase entire flash. Preserve setting requires a compatible existing layout.
+Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Flash ESP32 and confirm. No mic is needed. Wi-Fi driver initialized and radio stopped, Bluetooth Classic on, initial discovery automatic, mic disabled by default, labeled demo UI. Hold both buttons to open settings; tap up/down to cycle modes, hold up/down for gain. Flashing requires a USB data cable; Windows may require a USB-UART driver. The initial update does not erase existing NVS unless you explicitly use Erase entire flash or Erase & Flash. Preserve setting requires a compatible existing layout.
+
+## Changes in this release
+
+- Correct Classic Bluetooth controller mode and log individual startup errors. First-boot inquiry and confirmed pairing remain enabled. Fresh settings default to All devices to avoid missing earbuds with unusual class codes. Existing settings are retained.
+- Four-note low-level PCM test chime after A2DP starts; separate first-connect and reconnect switches, plus manual playback.
+- Reuse one LCD sprite for buffered regions; cache header, footer and menu content. White gain text and a volume overlay that lasts through a hold and one second after release.
+- Initialize Wi-Fi driver without starting it, set NULL mode, explicitly stop and report result.
+- Flasher closes its own monitor, waits on the same COM port, rechecks identity, verifies all 4 MB readback after a single erase, and offers Erase & Flash. Do not unplug during verification; it can take several minutes.
+- See [ROADMAP.md](ROADMAP.md) for milestones and acceptance tests.
 
 ## Source layout
 
-- `src`, `include`, `platformio.ini`, `tests`: previous firmware menu-test implementation and host tests.
+- `src`, `include`, `platformio.ini`, `tests`: updated firmware menu-test implementation and host tests.
 - `windows-flasher`: adapted Windows flasher and tests (see its README).
 - `.github`: build, package, test, publish pipeline.
-- `FIRMWARE.md`: earlier firmware developer documentation (local build instructions are optional, superseded by this CI workflow).
+- `FIRMWARE.md`: firmware developer documentation (local build instructions are optional, superseded by this CI workflow).
 
 ## Limitations
 
-Source integration only; actual ESP32 and .NET Windows builds must run in Actions. No board or clinical testing has been performed. All simulated readings are demo data. With the microphone disabled, Bluetooth receives silence. Wi-Fi provisioning code remains in the Windows app, inactive until compatible firmware exists. Releases are build artifacts, not medically validated firmware. Do not use for patient care.
+Source integration only; actual ESP32 and .NET Windows builds must run in Actions. No board or clinical testing has been performed. All simulated readings are demo data. With the microphone disabled, Bluetooth receives silence except the quiet connection or manually requested test chime. Wi-Fi provisioning code remains in the Windows app, inactive until compatible firmware exists. Releases are build artifacts, not medically validated firmware. Do not use for patient care.

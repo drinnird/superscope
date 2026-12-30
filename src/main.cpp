@@ -3,6 +3,10 @@
 #include <Preferences.h>
 #include <driver/i2s.h>
 #include <esp_bt.h>
+#include <esp_wifi.h>
+#include <esp_netif.h>
+#include <esp_event.h>
+#include <esp_err.h>
 #include <esp_bt_main.h>
 #include <esp_bt_device.h>
 #include <esp_gap_bt_api.h>
@@ -15,13 +19,14 @@
 #include "logic.h"
 
 // This firmware is a bench prototype, NOT a clinical instrument.
-// No Wi-Fi library or Wi-Fi initialization. BLE memory released on BT startup.
+// Wi-Fi driver initialized in NULL mode, never started. Classic BT only.
 TFT_eSPI lcd;
 Preferences prefs;
 constexpr uint16_t BG=0x08A3, PANEL=0x1948, DIM=0x8C71, WHITE=0xFFFF;
 const uint16_t ACCENTS[]={0xF410,0x65DF,0xFE08,0xBD5F,0x6E96};
 struct Settings {
-  bool bt=true, reconnect=true, scanBoot=true, allDevices=false;
+  bool bt=true, reconnect=true, scanBoot=true, allDevices=true;
+  bool chime=true, reconnectChime=true;
   bool demo=true, mic=MIC_ENABLED_DEFAULT, wide=false, reverse=false, inverted=false;
   int scanSec=30, retries=5, brightness=70, mode=0, ceiling=24;
   int gain[MODE_COUNT]={0,0,0,0,0};
@@ -33,6 +38,7 @@ uint32_t saveAt=0;
 bool dirty=true, muted=false, buttonsResetRequested=false;
 void saveNow(){
   prefs.putBool("bt",s.bt);prefs.putBool("reconn",s.reconnect);prefs.putBool("scanboot",s.scanBoot);
+  prefs.putBool("chime",s.chime);prefs.putBool("rechime",s.reconnectChime);
   prefs.putBool("all",s.allDevices);prefs.putBool("demo",s.demo);prefs.putBool("mic",s.mic);
   prefs.putBool("wide",s.wide);prefs.putBool("reverse",s.reverse);prefs.putBool("invert",s.inverted);
   prefs.putInt("scansec",s.scanSec);prefs.putInt("retries",s.retries);prefs.putInt("bright",s.brightness);
@@ -43,21 +49,22 @@ void saveNow(){
 void changed(){saveAt=millis()+1500;dirty=true;}
 void load(){
   s.bt=prefs.getBool("bt",true);s.reconnect=prefs.getBool("reconn",true);s.scanBoot=prefs.getBool("scanboot",true);
-  s.allDevices=prefs.getBool("all",false);s.demo=prefs.getBool("demo",true);s.mic=prefs.getBool("mic",MIC_ENABLED_DEFAULT);
+  s.chime=prefs.getBool("chime",true);s.reconnectChime=prefs.getBool("rechime",true);
+  s.allDevices=prefs.getBool("all",true);s.demo=prefs.getBool("demo",true);s.mic=prefs.getBool("mic",MIC_ENABLED_DEFAULT);
   s.wide=prefs.getBool("wide",false);s.reverse=prefs.getBool("reverse",false);s.inverted=prefs.getBool("invert",false);
   s.scanSec=constrain(prefs.getInt("scansec",30),15,60);s.retries=constrain(prefs.getInt("retries",5),1,10);
   s.brightness=constrain(prefs.getInt("bright",70),10,100);s.mode=constrain(prefs.getInt("mode",0),0,4);
   s.ceiling=constrain(prefs.getInt("ceiling",24),0,30);
-  if(prefs.getBytesLength("gain")==sizeof(s.gain))prefs.getBytes("gain",s.gain,sizeof(s.gain));
-  if(prefs.getBytesLength("low")==sizeof(s.low))prefs.getBytes("low",s.low,sizeof(s.low));
-  if(prefs.getBytesLength("high")==sizeof(s.high))prefs.getBytes("high",s.high,sizeof(s.high));
+  if(prefs.isKey("gain")&&prefs.getBytesLength("gain")==sizeof(s.gain))prefs.getBytes("gain",s.gain,sizeof(s.gain));
+  if(prefs.isKey("low")&&prefs.getBytesLength("low")==sizeof(s.low))prefs.getBytes("low",s.low,sizeof(s.low));
+  if(prefs.isKey("high")&&prefs.getBytesLength("high")==sizeof(s.high))prefs.getBytes("high",s.high,sizeof(s.high));
   for(int i=0;i<MODE_COUNT;i++){
     s.gain[i]=constrain(s.gain[i],0,min(6,s.ceiling)); // low startup gain
     s.low[i]=constrain(s.low[i],10,150);s.high[i]=constrain(s.high[i],200,8000);
   }
-  hasSaved=prefs.getBytesLength("peer")==6;
+  hasSaved=prefs.isKey("peer")&&prefs.getBytesLength("peer")==6;
   if(hasSaved)prefs.getBytes("peer",saved,6);
-  savedName=prefs.getString("peername","");
+  savedName=prefs.isKey("peername")?prefs.getString("peername",""):String();
 }
 void forgetSaved(){
   if(hasSaved && s.bt)esp_bt_gap_remove_bond_device(saved);
@@ -71,9 +78,13 @@ std::atomic<bool> micRunning{false}, streamActive{false}, audioMuted{true}, flus
 std::atomic<int> cfgLow{20},cfgHigh{800},cfgGain{0},inputDb{-99};
 std::atomic<uint32_t> underflows{0},overflows{0},clipCount{0};
 std::atomic<int> micError{0};
+std::atomic<uint32_t> chimeRequest{0};
+// Callback owns its playback cursor; control thread only requests a new chime.
+uint32_t chimeSeen=0; unsigned chimeFrame=0; bool chimePlaying=false;
 portMUX_TYPE samplesMux=portMUX_INITIALIZER_UNLOCKED;
 int16_t wave[240]={}; unsigned wavePos=0;
 void syncAudio(){
+  if(audioMuted.load()!=muted)flushAudio=true;
   cfgLow=s.wide?20:s.low[s.mode];cfgHigh=s.wide?8000:s.high[s.mode];cfgGain=s.gain[s.mode];audioMuted=muted;
 }
 void audioTask(void*){
@@ -125,8 +136,24 @@ bool startMic(){
 int32_t pcmCallback(uint8_t* data,int32_t len){
   if(len<=0||!data)return 0;
   memset(data,0,len);
+  bool flushing=flushAudio.exchange(false);
+  uint32_t request=chimeRequest.load();
+  if(flushing)chimePlaying=false;
+  if(!streamActive || audioMuted){chimeSeen=request;chimePlaying=false;}
+  else if(request!=chimeSeen){chimeSeen=request;chimeFrame=0;chimePlaying=true;}
+  if(chimePlaying){
+    // Bypass gain, honor mute, use fixed low-level original four-note melody.
+    // Drain live PCM during the chime so old audio cannot play afterwards.
+    if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
+    for(int32_t i=0;i+3<len;i+=4){
+      int16_t v=connectionNote(chimeFrame++,SAMPLE_RATE);
+      memcpy(data+i,&v,2);memcpy(data+i+2,&v,2);
+      if(chimeFrame>=SAMPLE_RATE*82/100){chimePlaying=false;break;}
+    }
+    return len;
+  }
   if(audioBuf){
-    if(flushAudio.exchange(false) || !micRunning || audioMuted || !streamActive){ // drain stale audio on mute/disconnect
+    if(flushing || !micRunning || audioMuted || !streamActive){ // drain stale audio on mute/disconnect
       uint8_t trash[128];for(int i=0;i<33;i++){if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}return len;
     }
     size_t got=xStreamBufferReceive(audioBuf,data,(size_t)len & ~size_t(3),0);
@@ -191,7 +218,31 @@ void toast(const String& msg){message=msg;messageUntil=millis()+2600;dirty=true;
 String mac(const uint8_t* a){char b[18];snprintf(b,sizeof(b),"%02X:%02X:%02X:%02X:%02X:%02X",a[0],a[1],a[2],a[3],a[4],a[5]);return String(b);}
 bool btReady=false,scanning=false,connecting=false,connected=false,pendingConnect=false,manualStop=false;
 uint8_t target[6]={};String targetName;String btStatus="Starting";
-uint32_t nextRetry=0,nextMedia=0,connectAt=0,scanAt=0;int attempts=0;
+uint32_t nextRetry=0,nextMedia=0,connectAt=0,scanAt=0,profileAt=0,chimeAt=0;int attempts=0;
+bool wifiInitialized=false,wifiOff=false,chimeOnConnect=false;
+String btError="None",wifiError="None";
+bool btStep(const char* stage,esp_err_t rc){
+  Serial.printf("[BT] %s: %s (0x%x), heap=%u\n",stage,esp_err_to_name(rc),(unsigned)rc,(unsigned)ESP.getFreeHeap());
+  if(rc!=ESP_OK){btError=String(stage)+": "+esp_err_to_name(rc);btStatus=String(stage)+" failed";return false;}return true;
+}
+bool wifiStep(const char* stage,esp_err_t rc){
+  Serial.printf("[WIFI] %s: %s (0x%x), heap=%u\n",stage,esp_err_to_name(rc),(unsigned)rc,(unsigned)ESP.getFreeHeap());
+  if(rc!=ESP_OK){wifiError=String(stage)+": "+esp_err_to_name(rc);return false;}return true;
+}
+void initWifiOff(){
+  esp_err_t rc=esp_netif_init();if(rc!=ESP_OK&&rc!=ESP_ERR_INVALID_STATE){wifiStep("netif",rc);return;}
+  rc=esp_event_loop_create_default();if(rc!=ESP_OK&&rc!=ESP_ERR_INVALID_STATE){wifiStep("event loop",rc);return;}
+  wifi_init_config_t cfg=WIFI_INIT_CONFIG_DEFAULT();cfg.nvs_enable=0;
+  // Reserve fewer buffers for an intentionally inactive driver.
+  cfg.static_rx_buf_num=4;cfg.dynamic_rx_buf_num=8;cfg.dynamic_tx_buf_num=8;
+  if(!wifiStep("driver init",esp_wifi_init(&cfg)))return;
+  wifiInitialized=true;
+  if(!wifiStep("mode NULL",esp_wifi_set_mode(WIFI_MODE_NULL)))return;
+  rc=esp_wifi_stop();if(rc!=ESP_OK&&rc!=ESP_ERR_WIFI_NOT_STARTED){wifiStep("stop",rc);return;}
+  wifi_mode_t mode;wifiOff=wifiStep("read mode",esp_wifi_get_mode(&mode))&&mode==WIFI_MODE_NULL;
+  Serial.printf("[WIFI] initialized=%d; radio %s; never started\n",wifiInitialized,wifiOff?"OFF":"unconfirmed");
+}
+
 void clearBonds(){
   int n=esp_bt_gap_get_bond_device_num();if(n<=0)return;
   esp_bd_addr_t* list=(esp_bd_addr_t*)malloc(n*sizeof(esp_bd_addr_t));if(!list)return;
@@ -199,39 +250,46 @@ void clearBonds(){
   free(list);
 }
 bool initBT(){
-  events=xQueueCreate(32,sizeof(BtEvent));if(!events)return false;
-  esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
+  events=xQueueCreate(32,sizeof(BtEvent));if(!events){btError="Event queue allocation";return false;}
+  esp_err_t release=esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
+  if(release==ESP_ERR_NOT_FOUND)Serial.println("[BT] BLE memory already unavailable");
+  else if(!btStep("BLE memory release",release))return false;
   esp_bt_controller_config_t cfg=BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-  if(esp_bt_controller_init(&cfg)!=ESP_OK)return false;
-  if(esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT)!=ESP_OK)return false;
-  if(esp_bluedroid_init()!=ESP_OK||esp_bluedroid_enable()!=ESP_OK)return false;
-  if(esp_bt_gap_register_callback(gapCallback)!=ESP_OK)return false;
-  esp_bt_dev_set_device_name("ESP-Stethoscope");
-  esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE);
+  cfg.mode=ESP_BT_MODE_CLASSIC_BT;cfg.ble_max_conn=0;
+  // IDF 4.4 requires cfg.mode to match controller_enable. Preserve other SDK defaults.
+  if(!btStep("Controller init",esp_bt_controller_init(&cfg)))return false;
+  if(!btStep("Controller enable",esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT)))return false;
+  if(!btStep("Bluedroid init",esp_bluedroid_init()))return false;
+  if(!btStep("Bluedroid enable",esp_bluedroid_enable()))return false;
+  if(!btStep("GAP callback",esp_bt_gap_register_callback(gapCallback)))return false;
+  if(!btStep("Device name",esp_bt_dev_set_device_name("Superscope")))return false;
+  if(!btStep("Scan mode",esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE)))return false;
   esp_bt_io_cap_t capability=ESP_BT_IO_CAP_NONE;
-  esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE,&capability,sizeof(capability));
-  esp_bt_pin_code_t pin={};esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE,0,pin);
+  if(!btStep("SSP config",esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE,&capability,sizeof(capability))))return false;
+  esp_bt_pin_code_t pin={};if(!btStep("PIN config",esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_VARIABLE,0,pin)))return false;
   if(prefs.getBool("clearbonds",false)){clearBonds();prefs.remove("clearbonds");}
-  if(esp_a2d_register_callback(a2dpCallback)!=ESP_OK)return false;
-  if(esp_a2d_source_register_data_callback(pcmCallback)!=ESP_OK)return false;
-  return esp_a2d_source_init()==ESP_OK;
+  if(!btStep("A2DP callback",esp_a2d_register_callback(a2dpCallback)))return false;
+  if(!btStep("PCM callback",esp_a2d_source_register_data_callback(pcmCallback)))return false;
+  if(!btStep("A2DP init",esp_a2d_source_init()))return false;
+  btStatus="Starting A2DP";profileAt=millis()+8000;return true;
 }
 void beginScan(){
-  if(!btReady){toast("Bluetooth not ready");return;}
+  if(!btReady){toast(btError=="None"?String("Bluetooth initializing"):btError);return;}
   if(connected||connecting){toast("Disconnect first");return;}
   if(scanning){go(Page::Discover);return;}
   devices.clear();manualStop=true;nextRetry=0;authorize(nullptr);pendingConnect=false;
   // Inquiry length is in 1.28-second units. Rounded to closest supported value.
   uint8_t units=constrain((int)lroundf(s.scanSec/1.28f),1,48);
   esp_err_t rc=esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY,units,0);
-  if(rc!=ESP_OK){toast("Scan start failed");return;}
+  if(!btStep("Start discovery",rc)){toast(btError);return;}
+  btError="None";
   scanning=true;scanAt=millis();btStatus="Discovering";go(Page::Discover);
 }
 void connectTarget(){
   pendingConnect=false;if(!btReady||connected||connecting)return;
   authorize(target);connecting=true;connectAt=millis();btStatus="Connecting";dirty=true;
   esp_err_t rc=esp_a2d_source_connect(target);
-  if(rc!=ESP_OK){connecting=false;authorize(nullptr);btStatus="Connect failed";dirty=true;
+  if(!btStep("Connect",rc)){connecting=false;authorize(nullptr);btStatus="Connect failed";dirty=true;
     if(!manualStop&&hasSaved&&memcmp(target,saved,6)==0&&s.reconnect&&attempts<s.retries)nextRetry=millis()+5000;}
 }
 void chooseDevice(const Device& d){
@@ -245,7 +303,7 @@ void reconnectSaved(){
   memcpy(target,saved,6);targetName=savedName;manualStop=false;attempts=1;nextRetry=0;connectTarget();
 }
 void disconnectBT(){
-  manualStop=true;nextRetry=0;pendingConnect=false;streamActive=false;
+  manualStop=true;nextRetry=0;pendingConnect=false;streamActive=false;chimeAt=0;
   if(scanning)esp_bt_gap_cancel_discovery();
   if(connected||connecting)esp_a2d_source_disconnect(target);
   else authorize(nullptr);
@@ -253,7 +311,7 @@ void disconnectBT(){
 }
 void handleBt(const BtEvent& e){
   switch(e.kind){
-    case PROFILE_READY:btReady=true;btStatus="Ready";
+    case PROFILE_READY:btReady=true;profileAt=0;btError="None";btStatus="Ready";Serial.println("[BT] A2DP profile ready");
       if(hasSaved&&s.reconnect)reconnectSaved();else if(!hasSaved&&s.scanBoot)beginScan();break;
     case SCAN_STARTED:scanning=true;btStatus="Discovering";break;
     case SCAN_STOPPED:scanning=false;if(pendingConnect)connectTarget();else btStatus="Scan complete";break;
@@ -264,16 +322,21 @@ void handleBt(const BtEvent& e){
     case CONNECTION:
       if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTED){
         if(manualStop||!permitted(e.addr)){uint8_t a[6];memcpy(a,e.addr,6);esp_a2d_source_disconnect(a);break;}
+        chimeOnConnect=(hasSaved&&memcmp(saved,e.addr,6)==0)?s.reconnectChime:s.chime;
         connected=true;connecting=false;manualStop=false;attempts=0;nextRetry=0;
+        Serial.printf("[BT] Connected to %s\n",targetName.c_str());
         memcpy(saved,e.addr,6);hasSaved=true;savedName=targetName.length()?targetName:mac(saved);
         prefs.putBytes("peer",saved,6);prefs.putString("peername",savedName);
         for(int& g:s.gain)g=min(g,6);flushAudio=true;syncAudio();btStatus="Connected";nextMedia=millis()+200;
       }else if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTED){
         if(!permitted(e.addr))break;
-        connected=false;connecting=false;streamActive=false;authorize(nullptr);btStatus="Disconnected";
+        connected=false;connecting=false;streamActive=false;chimeAt=0;authorize(nullptr);btStatus="Disconnected";Serial.println("[BT] Disconnected");
         if(!manualStop&&hasSaved&&memcmp(target,saved,6)==0&&s.reconnect&&attempts<s.retries)nextRetry=millis()+5000;
       }break;
-    case AUDIO_STATE:streamActive=connected && !manualStop && e.a==ESP_A2D_AUDIO_STATE_STARTED;if(connected)btStatus=streamActive?"Streaming":"Connected";break;
+    case AUDIO_STATE:{bool was=streamActive.load();streamActive=connected && !manualStop && e.a==ESP_A2D_AUDIO_STATE_STARTED;
+      if(connected)btStatus=streamActive?"Streaming":"Connected";
+      if(streamActive&&!was){Serial.println("[BT] Audio stream started");if(chimeOnConnect){chimeAt=millis()+350;chimeOnConnect=false;}}
+      if(!streamActive)chimeAt=0;break;}
     case MEDIA_ACK:if(connected&&!manualStop&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);break;
     case AUTH_RESULT:if(e.a!=ESP_BT_STATUS_SUCCESS&&permitted(e.addr))toast("Pairing auth failed");break;
   }dirty=true;
@@ -281,6 +344,8 @@ void handleBt(const BtEvent& e){
 void serviceBT(){
   BtEvent e;while(events&&xQueueReceive(events,&e,0)==pdTRUE)handleBt(e);
   uint32_t now=millis();
+  if(profileAt&&(int32_t)(now-profileAt)>=0){profileAt=0;btError="A2DP ready timeout";btStatus="A2DP timeout";toast(btError);}
+  if(chimeAt&&(int32_t)(now-chimeAt)>=0){chimeAt=0;if(streamActive&&!muted){chimeRequest++;toast("Connection chime");}}
   if(scanning && now-scanAt>(uint32_t)(s.scanSec+8)*1000){esp_bt_gap_cancel_discovery();scanAt=now;}
   if(connecting&&now-connectAt>22000){esp_a2d_source_disconnect(target);connectAt=now;toast("Connection timeout");}
   if(nextRetry&&(int32_t)(now-nextRetry)>=0&&!connected&&!connecting&&!scanning){nextRetry=0;attempts++;memcpy(target,saved,6);targetName=savedName;connectTarget();}
@@ -290,7 +355,7 @@ void serviceBT(){
 // UI: short tap scrolls, hold UP selects, hold DOWN goes back.
 // No fake patient measurements outside the explicitly labeled DEMO mode.
 void setBrightness(){ledcWrite(7,(s.brightness*255)/100);}
-void setOrientation(){lcd.setRotation(s.inverted?3:1);dirty=true;}
+void setOrientation(){lcd.setRotation(s.inverted?3:1);lcd.fillScreen(BG);dirty=true;}
 String onOff(bool b){return b?"On":"Off";}
 String shortText(String v,unsigned n){if(v.length()>n)return v.substring(0,n-1)+"~";return v;}
 String gainText(){return muted?"MUTE":String("+")+s.gain[s.mode]+" dB";}
@@ -298,14 +363,14 @@ struct Row{String label,value;};
 std::vector<Row> rows(){
   switch(page){
     case Page::Settings:return {{"Bluetooth",""},{"Audio",""},{"Mode filters",""},{"Display & controls",""},{"Diagnostics",""},{"System",""},{"Exit",""}};
-    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",String(s.retries)},{"Back",""}};
+    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",String(s.retries)},{"Connection chime",onOff(s.chime)},{"Reconnect chime",onOff(s.reconnectChime)},{"Play test melody",""},{"Back",""}};
     case Page::Discover:{std::vector<Row> v={{scanning?"Stop discovery":"Scan again",String(devices.size())},{"Back",""}};
       for(auto& d:devices)v.push_back({shortText(d.name,23),String(d.rssi)+" dB"});return v;}
     case Page::Audio:return {{"Microphone",s.mic?"On*":"Off"},{"Wideband override",onOff(s.wide)},{"Gain ceiling",String(s.ceiling)+" dB"},{"Mute",onOff(muted)},{"Output ceiling","-12 dBFS"},{"Noise reduction","Off"},{"Back",""}};
     case Page::Modes:return {{"Edit mode",MODE_NAMES[s.mode]},{"High pass",String(s.low[s.mode])+" Hz"},{"Low pass",String(s.high[s.mode])+" Hz"},{"Restore filter",""},{"Back",""}};
     case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Back",""}};
-    case Page::Diagnostics:return {{"BT status",btStatus},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.0 TEST"},{"Wi-Fi","OFF (fixed)"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
+    case Page::Diagnostics:return {{"BT status",btStatus},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
+    case Page::System:return {{"Firmware","0.1.1 TEST"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
     case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
     case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
     case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
@@ -346,7 +411,10 @@ void activate(){
       case 8:{const int v[]={15,30,60};s.scanSec=cycleValue(s.scanSec,v,3);changed();break;}
       case 9:s.allDevices=!s.allDevices;changed();break;
       case 10:{const int v[]={1,3,5,10};s.retries=cycleValue(s.retries,v,4);changed();break;}
-      case 11:back();break;}break;
+      case 11:s.chime=!s.chime;changed();break;
+      case 12:s.reconnectChime=!s.reconnectChime;changed();break;
+      case 13:if(!streamActive)toast("Connect earbuds first");else if(muted)toast("Unmute first");else{chimeRequest++;toast("Playing test melody");}break;
+      case 14:back();break;}break;
     case Page::Discover:if(cursor==0){if(scanning)esp_bt_gap_cancel_discovery();else beginScan();}
       else if(cursor==1)back();else if(cursor-2<(int)devices.size()){selectedDevice=cursor-2;go(Page::ConfirmPair);}break;
     case Page::ConfirmPair:if(cursor==1&&selectedDevice>=0&&selectedDevice<(int)devices.size())chooseDevice(devices[selectedDevice]);else back();break;
@@ -371,24 +439,17 @@ void activate(){
   }dirty=true;
 }
 
+TFT_eSprite plot(&lcd);bool plotOK=false;
+VolumePopup volumePopup;
+String lastHeader,lastFooter,lastMenu;bool homeValid=false,menuValid=false;
 void lineText(const String& v,int x,int y,uint16_t c=WHITE,int font=2){lcd.setTextColor(c,BG);lcd.drawString(v,x,y,font);}
 void rightText(const String& v,int x,int y,uint16_t c=WHITE,int font=2){lcd.setTextColor(c,BG);lcd.drawRightString(v,x,y,font);}
+// Reuse the single 240x58 8-bit sprite for header, menu rows, graph and footer.
+// A cropped push never exposes the off-screen clearing operation.
+void pushBand(int y,int h){plot.pushSprite(0,y,0,0,240,h);}
 void renderMenu(){
-  lcd.fillScreen(BG);lineText(pageTitle(),5,2,0x6E96);rightText(s.bt?(connected?"BT OK":"BT"):"BT OFF",235,2,DIM);
-  lcd.drawFastHLine(0,19,240,PANEL);
   auto v=rows();cursor=constrain(cursor,0,max(0,(int)v.size()-1));
   int start=max(0,min(cursor-3,(int)v.size()-5));
-  for(int i=start;i<(int)v.size()&&i<start+5;i++){
-    int y=21+(i-start)*19;uint16_t bg=i==cursor?PANEL:BG;
-    lcd.fillRect(0,y,240,18,bg);lcd.setTextColor(i==cursor?WHITE:DIM,bg);
-    // Font 2 has proportional glyphs: trim by measured pixel width.
-    String left=(i==cursor?"> ":"  ")+v[i].label,right=v[i].value;
-    while(lcd.textWidth(right,2)>105&&right.length())right.remove(right.length()-1);
-    int avail=230-lcd.textWidth(right,2)-(right.length()?8:0);
-    while(lcd.textWidth(left,2)>avail&&left.length())left.remove(left.length()-1);
-    lcd.drawString(left,3,y+1,2);lcd.drawRightString(right,235,y+1,2);
-  }
-  if(v.size()>5){lcd.fillRect(238,21,2,95,PANEL);lcd.fillRect(238,21+(95*start/v.size()),2,max(3,95*5/(int)v.size()),DIM);}
   String footer="Tap: move | Hold UP: select";
   if(page==Page::Discover)footer=scanning?"Put earbuds in pairing mode":"Hold UP to select device";
   if(page==Page::ConfirmPair&&selectedDevice>=0&&selectedDevice<(int)devices.size())footer=shortText(devices[selectedDevice].name,33);
@@ -396,7 +457,25 @@ void renderMenu(){
   if(page==Page::ConfirmBT)footer="Radio change needs restart";
   if(page==Page::ConfirmReset)footer="Erases settings + BT bonds";
   if(messageUntil&&(int32_t)(messageUntil-millis())>0)footer=message;
-  lineText(shortText(footer,39),4,119,DIM,1);
+  String status=s.bt?(connected?"BT OK":btReady?"BT":"BT WAIT"):"BT OFF";
+  String signature=String(pageTitle())+"|"+status+"|"+cursor+"|"+footer;
+  for(auto &row:v)signature+="|"+row.label+"="+row.value;
+  if(menuValid&&signature==lastMenu)return;
+  lastMenu=signature;menuValid=true;homeValid=false;
+  if(!plotOK){lcd.fillScreen(BG);lineText(pageTitle(),4,2);lineText("Buffer unavailable",4,119);}
+  else{plot.fillSprite(BG);plot.setTextColor(0x6E96,BG);plot.drawString(pageTitle(),5,2,2);plot.setTextColor(DIM,BG);plot.drawRightString(status,235,2,2);plot.drawFastHLine(0,19,240,PANEL);pushBand(0,21);}
+  for(int slot=0;slot<5;slot++){
+    int i=start+slot,y=21+slot*19;uint16_t bg=i==cursor?PANEL:BG;
+    String left="",right="";
+    if(i<(int)v.size()){left=(i==cursor?"> ":"  ")+v[i].label;right=v[i].value;}
+    while(lcd.textWidth(right,2)>105&&right.length())right.remove(right.length()-1);
+    int avail=230-lcd.textWidth(right,2)-(right.length()?8:0);
+    while(lcd.textWidth(left,2)>avail&&left.length())left.remove(left.length()-1);
+    if(plotOK){plot.fillSprite(bg);plot.setTextColor(i==cursor?WHITE:DIM,bg);plot.drawString(left,3,1,2);plot.drawRightString(right,235,1,2);pushBand(y,19);}
+    else{lcd.fillRect(0,y,240,19,bg);lcd.setTextColor(i==cursor?WHITE:DIM,bg);lcd.drawString(left,3,y+1,2);lcd.drawRightString(right,235,y+1,2);}
+  }
+  if(plotOK){plot.fillSprite(BG);plot.setTextColor(DIM,BG);plot.drawString(shortText(footer,39),4,3,1);pushBand(116,19);}
+  else lineText(shortText(footer,39),4,119,DIM,1);
 }
 float fakeWave(int x,int mode,float phase){
   float p=fmodf(x+phase,80.0f);float a=0;
@@ -408,22 +487,27 @@ float fakeWave(int x,int mode,float phase){
   return a;
 }
 uint16_t heat(float v){if(v>.8)return 0xFFE9;if(v>.55)return 0xD544;if(v>.35)return 0x54D2;if(v>.18)return 0x2B4D;return 0x1126;}
-// Small 8-bit sprite confines animated drawing to the graph; allocated before BT.
-TFT_eSprite plot(&lcd);bool plotOK=false;
 void renderHome(){
   uint16_t col=ACCENTS[s.mode];bool demo=s.demo; // explicit demo label even if a mic is connected
-  lcd.fillRect(0,0,240,54,BG);
-  lineText(MODE_NAMES[s.mode],4,2,col);rightText(s.bt?(streamActive?"BT AUDIO":connected?"BT OK":"BT WAIT"):"BT OFF",235,2,DIM);
-  lcd.drawFastHLine(0,19,240,PANEL);
+  menuValid=false;
+  String bt=s.bt?(streamActive?"BT AUDIO":connected?"BT OK":connecting?"BT LINK":btReady?"BT READY":"BT WAIT"):"BT OFF";
   const char* labels[]={"ACOUSTIC HR","RESP RATE","EVENTS / 1 MIN","ACOUSTIC RATE","INPUT LEVEL"};
   const char* examples[]={"72 BPM","18 /min","8 events","72 /min","-32 dBFS"};
   String value=demo?String(examples[s.mode]):(s.mode==4&&micRunning?String(inputDb.load())+" dBFS":"--");
-  lineText(labels[s.mode],4,21,DIM,1);lineText(value,4,29,WHITE,4);
-  rightText(demo?"DEMO DATA":micRunning?"LIVE PCM":"MIC OFF",235,23,demo?0xFE08:col,1);
-  rightText(micRunning?"MIC ON":"MIC OFF",235,36,DIM,1);
+  String label=demo?"DEMO DATA":micRunning?"LIVE PCM":"MIC OFF";
+  String key=String(s.mode)+"|"+bt+"|"+value+"|"+label+"|"+String(micRunning.load());
+  if(!homeValid||lastHeader!=key){lastHeader=key;
+    if(plotOK){plot.fillSprite(BG);plot.setTextColor(col,BG);plot.drawString(MODE_NAMES[s.mode],4,2,2);plot.setTextColor(DIM,BG);plot.drawRightString(bt,235,2,2);plot.drawFastHLine(0,19,240,PANEL);
+      plot.drawString(labels[s.mode],4,21,1);plot.setTextColor(WHITE,BG);plot.drawString(value,4,29,4);plot.setTextColor(demo?0xFE08:col,BG);plot.drawRightString(label,235,23,1);plot.setTextColor(DIM,BG);plot.drawRightString(micRunning?"MIC ON":"MIC OFF",235,36,1);pushBand(0,54);
+    }else{lcd.fillRect(0,0,240,54,BG);lineText(MODE_NAMES[s.mode],4,2,col);rightText(bt,235,2,DIM);lineText(value,4,29,WHITE,4);rightText(label,235,23,WHITE,1);}
+  }
   if(plotOK){
     plot.fillSprite(BG);
-    if(demo&&(s.mode==1||s.mode==3)){
+    if(volumePopup.visible(millis())){
+      plot.fillRoundRect(29,0,182,57,6,PANEL);plot.drawRoundRect(29,0,182,57,6,WHITE);
+      plot.setTextColor(WHITE,PANEL);plot.drawCentreString("VOLUME",120,3,2);plot.drawCentreString(gainText(),120,20,4);
+      for(int i=0;i<12;i++){bool on=s.ceiling>0&&i* s.ceiling<12*s.gain[s.mode];plot.fillRect(43+i*13,48,10,5,on?WHITE:DIM);}
+    }else if(demo&&(s.mode==1||s.mode==3)){
       // Synthetic spectrogram only: no classification or real FFT in V0.1.
       float phase=(millis()%8000)/100.0f;
       for(int x=0;x<56;x++)for(int y=0;y<12;y++){
@@ -447,10 +531,15 @@ void renderHome(){
     }
     plot.pushSprite(0,54);
   }else{lcd.fillRect(0,54,240,58,BG);lineText("Graph buffer unavailable",4,70,DIM);}
-  lcd.fillRect(0,114,240,21,BG);lcd.drawFastHLine(0,113,240,PANEL);
   String footer=String(s.wide?20:s.low[s.mode])+"-"+String(s.wide?8000:s.high[s.mode])+" Hz";
-  lineText(footer,4,117,DIM,2);rightText(gainText(),235,117,col,2);
-  if(messageUntil&&(int32_t)(messageUntil-millis())>0){lcd.fillRect(0,114,240,21,PANEL);lcd.setTextColor(WHITE,PANEL);lcd.drawString(shortText(message,35),4,118,2);}
+  bool notice=messageUntil&&(int32_t)(messageUntil-millis())>0;
+  String fkey=footer+"|"+gainText()+"|"+(notice?message:String());
+  if(!homeValid||fkey!=lastFooter){lastFooter=fkey;
+    if(plotOK){plot.fillSprite(notice?PANEL:BG);plot.drawFastHLine(0,1,240,PANEL);plot.setTextColor(WHITE,notice?PANEL:BG);
+      if(notice)plot.drawString(shortText(message,35),4,6,2);else{plot.setTextColor(DIM,BG);plot.drawString(footer,4,5,2);plot.setTextColor(WHITE,BG);plot.drawRightString(gainText(),235,5,2);}pushBand(112,23);
+    }else{lcd.fillRect(0,112,240,23,BG);lineText(footer,4,117,DIM);rightText(gainText(),235,117,WHITE);}
+  }
+  homeValid=true;
 }
 Buttons buttons;Debounce upDb,downDb;bool menuHoldLock=false;
 void processButtons(){
@@ -458,12 +547,13 @@ void processButtons(){
   if(s.reverse^s.inverted)std::swap(u,d); // follows screen orientation; manual override available
   if(buttonsResetRequested){buttons.state=Buttons::WaitRelease;buttonsResetRequested=false;}
   if(!u&&!d)menuHoldLock=false;
+  if(volumePopup.update(u,d,now))dirty=true;
   Gesture g=buttons.tick(u,d,now);if(g==Gesture::None)return;
   if(menuHoldLock&&(g==Gesture::UpHold||g==Gesture::DownHold))return;
-  if(g==Gesture::BothHold){if(page==Page::Home)go(Page::Settings);else {if(scanning){manualStop=true;pendingConnect=false;esp_bt_gap_cancel_discovery();}go(Page::Home);}return;}
+  if(g==Gesture::BothHold){if(page==Page::Home){volumePopup.cancel();go(Page::Settings);}else {if(scanning){manualStop=true;pendingConnect=false;esp_bt_gap_cancel_discovery();}go(Page::Home);}return;}
   if(page==Page::Home){
-    if(g==Gesture::UpTap||g==Gesture::DownTap){s.mode=wrapIndex(s.mode+(g==Gesture::UpTap?1:-1),MODE_COUNT);changed();}
-    else if(g==Gesture::UpHold||g==Gesture::DownHold){s.gain[s.mode]=constrain(s.gain[s.mode]+(g==Gesture::UpHold?2:-2),0,s.ceiling);changed();}
+    if(g==Gesture::UpTap||g==Gesture::DownTap){s.mode=wrapIndex(s.mode+(g==Gesture::UpTap?1:-1),MODE_COUNT);volumePopup.cancel();changed();}
+    else if(g==Gesture::UpHold||g==Gesture::DownHold){s.gain[s.mode]=constrain(s.gain[s.mode]+(g==Gesture::UpHold?2:-2),0,s.ceiling);volumePopup.show(g==Gesture::UpHold,u,d,now);changed();}
     else if(g==Gesture::BothTap){muted=!muted;dirty=true;}
     syncAudio();return;
   }
@@ -482,11 +572,12 @@ void setup(){
   plot.setColorDepth(8);plotOK=plot.createSprite(240,58)!=nullptr;
   audioBuf=xStreamBufferCreate(4096,4); // ~23 ms of stereo PCM, no capture when disabled
   syncAudio();
-  lineText("ESP STETHOSCOPE",6,30,0x6E96,4);lineText("V0.1 BENCH / MENU TEST",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
-  if(s.mic){if(!audioBuf||!startMic())toast("Mic init failed");}
-  if(s.bt){if(!initBT()){btStatus="Init error";toast("BT init failed");}}
+  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.1 BENCH / MENU TEST",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
+  initWifiOff();
+  if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
-  Serial.printf("Boot: WiFi never initialized; BT=%d; PDM=%d; demo=%d\n",s.bt,s.mic,s.demo);
+  if(s.mic){if(!audioBuf||!startMic())toast("Mic init failed");}
+  Serial.printf("Boot: v0.1.1 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
   dirty=true;
 }
 void loop(){

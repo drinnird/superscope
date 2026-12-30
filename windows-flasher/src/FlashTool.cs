@@ -10,6 +10,13 @@ internal static class FlashTool
         return ["--chip","esp32","--port",port,"--baud",baud.ToString(System.Globalization.CultureInfo.InvariantCulture),"--before","default_reset","--after",after];
     }
     internal static string[] EraseArgs(string port)=>Prefix(port,115200,"no_reset").Concat(["erase_flash"]).ToArray();
+    internal const int FlashBytes=0x400000;
+    internal static string[] EraseReadArgs(string port,string path)=>Prefix(port,460800,"no_reset").Concat(["read_flash","0x0","0x400000",path]).ToArray();
+    internal static void CheckErased(byte[] data)
+    {
+        FirmwarePackage.Require(data.Length==FlashBytes,"Erase verification failed: expected exactly 4 MB of readback.");
+        for(int i=0;i<data.Length;i++)if(data[i]!=0xff)throw new InvalidDataException($"Erase verification failed: byte at 0x{i:X6} is 0x{data[i]:X2}, not 0xFF. Do not assume flash is blank.");
+    }
     internal static string[] WriteArgs(string port,int baud,FirmwarePackage package,string directory,bool preserve=false)
     {
         return Prefix(port,baud,"hard_reset").Concat(["write_flash","--flash_mode","dio","--flash_freq","40m","--flash_size","4MB"])
