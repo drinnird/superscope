@@ -1,4 +1,4 @@
-v0.2.10 host execution: bash test.sh, exit 0. No actual target build, Windows build, Bluetooth hardware or MEMS verification in this release session.
+v0.2.11 host execution: bash test.sh, exit 0. Target compilation and physical UI verification pending.
 PASS: audio loop wraparound, gain response, startup ramp and peak limit
 PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds
 PASS: inactivity timeout, reset/cancel, countdown, rollover, retry delays, six-beep envelope and mixed limiter
@@ -44,6 +44,6 @@ PASS: mock native SPP adapter lifecycle, denied open, approved framed request, t
 PASS: recording session, queue overflow/sample gap, exact cap, capture fault, stop, abandon, PCM and CRC; queue 4280 bytes
 PASS: C++ to Python wire/CRC interoperability, WAV byte accuracy, known gaps, missing frames, malformed data, missing END and complete recording
 PASS: schema descriptors match all 43 C++ entries
-/tmp/tmpf3o6abct/dist/Superscope-Firmware-ESP32.zip
+/tmp/tmp_s79t580/dist/Superscope-Firmware-ESP32.zip
 PASS: synthetic bench package manifest/hashes and invalid partition rejection (no actual firmware)
 WAV replay + synthetic annotation scoring: {'eligible_windows': 5, 'accepted_windows': 5, 'coverage': 1.0, 'mae': 2.842170943040401e-15, 'bias': 2.842170943040401e-15}

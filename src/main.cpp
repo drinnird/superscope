@@ -1206,9 +1206,9 @@ Row menuRow(int index,int& count){
     }
     case Page::ConfirmPair: {
       count=3;switch(index){
+        case 0:return {sdpArmed?"Probe selected (SDP)":"Connect selected",""};
+        case 1:return {"Cancel",""};
         case 2:return {"Back",""};
-        case 0:return {"Cancel",""};
-        case 1:return {sdpArmed?"Probe selected (SDP)":"Connect selected",""};
         default:return {};
       }
     }
@@ -1297,7 +1297,7 @@ void activate(){
     case Page::ForgetPeers:if(forgetPending){toast("Wait for forget");break;}if(cursor>=0&&cursor<int(savedPeers.count)){memcpy(selectedPeer,savedPeers.peers[cursor].addr,6);forgetBack=Page::ForgetPeers;go(Page::ConfirmForget);}break;
     case Page::Discover:if(cursor==0){if(scanAfterDisconnect||scanning)cancelDiscoveryWizard();else beginScan();}
       else if(cursor>=2&&cursor-2<(int)devices.size()){selectedDevice=cursor-2;go(Page::ConfirmPair);}break;
-    case Page::ConfirmPair:if(cursor==1&&selectedDevice>=0&&selectedDevice<(int)devices.size())startWizardConnect(devices[selectedDevice],Page::Discover);else back();break;
+    case Page::ConfirmPair:if(cursor==0&&selectedDevice>=0&&selectedDevice<(int)devices.size())startWizardConnect(devices[selectedDevice],Page::Discover);else back();break;
     case Page::ConnectProgress:{
       auto stage=connectionStage();
       if(cursor!=0)break;
