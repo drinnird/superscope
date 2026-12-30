@@ -88,3 +88,24 @@ inline int16_t connectionNote(unsigned frame,unsigned fs){
   float decay=std::min(1.0f,(duration-n)/(fs*.045f));
   return (int16_t)(1024.0f*attack*decay*sinf(6.28318530718f*freq[note]*n/fs));
 }
+
+// Session-only audio test: repeat the original chime, with a short rest.
+// Same dB gain as the selected listening mode, no mode filters. The source
+// peak is 256 PCM, so even +30 dB stays below the existing digital ceiling.
+struct AudioTestLoop {
+  unsigned frame=0;
+  float gain=0, target=1;
+  int previousDb=-1;
+  void reset(){frame=0;gain=0;previousDb=-1;target=1;}
+  void setGain(int db){
+    db=std::max(0,std::min(30,db));
+    if(db!=previousDb){target=powf(10.0f,db/20.0f);previousDb=db;}
+  }
+  int16_t next(unsigned fs){
+    if(!fs)return 0;
+    gain+=(target-gain)*0.001f; // smooth gain changes, including startup
+    const int16_t sample=limitedPCM(connectionNote(frame,fs)*0.25f*gain);
+    if(++frame>=fs*90/100)frame=0;
+    return sample;
+  }
+};

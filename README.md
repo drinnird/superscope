@@ -1,4 +1,4 @@
-# Superscope v0.1.2 / Windows flasher v1.2 — ESP32 acoustic stethoscope prototype
+# Superscope v0.1.3 / Windows flasher v1.2 — ESP32 acoustic stethoscope prototype
 
 ## Build without installing development software
 
@@ -6,7 +6,7 @@ Upload the **contents** of this source archive into the root of `https://github.
 
 Open https://github.com/drinnird/superscope/releases/latest after success. Download **SuperscopeFlasher-Windows-x64.zip**, extract it completely and open `SuperscopeFlasher.exe`. The app automatically discovers and downloads the latest compatible firmware. Optional manual firmware ZIP: **Superscope-Firmware-ESP32.zip**. SHA-256 sidecars are also published. Do not flash the source ZIP or flasher ZIP.
 
-Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Flash ESP32 and confirm. No mic is needed. Wi-Fi driver initialized and radio stopped, Bluetooth Classic on, initial discovery automatic, mic disabled by default, labeled demo UI. Hold both buttons to open settings; tap up/down to cycle modes, hold up/down for gain. Flashing requires a USB data cable; Windows may require a USB-UART driver. The initial update does not erase existing NVS unless you explicitly use Erase entire flash or Erase & Flash. Preserve setting requires a compatible existing layout.
+Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Program Flash for a compatible installed system (Full Flash for initial installation) and confirm. No mic is needed. Wi-Fi driver initialized and radio stopped, Bluetooth Classic on, initial discovery automatic, mic disabled by default, labeled demo UI. Hold both buttons to open settings; tap up/down to cycle modes, hold up/down for gain. Flashing requires a USB data cable; Windows may require a USB-UART driver. The initial update does not erase existing NVS unless you explicitly use Erase entire flash or Erase & Flash. Preserve setting requires a compatible existing layout.
 
 ## Changes in this release
 
@@ -26,8 +26,17 @@ Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Fla
 
 ## Limitations
 
-Source integration only; actual ESP32 and .NET Windows builds must run in Actions. No board or clinical testing has been performed. All simulated readings are demo data. With the microphone disabled, Bluetooth receives silence except the quiet connection or manually requested test chime. Wi-Fi provisioning code remains in the Windows app, inactive until compatible firmware exists. Releases are build artifacts, not medically validated firmware. Do not use for patient care.
+Source integration only; actual ESP32 and .NET Windows builds must run in Actions. No board or clinical testing has been performed. All simulated readings are demo data. With the microphone disabled, Bluetooth receives silence except the quiet connection chime or explicitly enabled test audio. Wi-Fi provisioning code remains in the Windows app, inactive until compatible firmware exists. Releases are build artifacts, not medically validated firmware. Do not use for patient care.
 
 ## v0.1.2 update
 
 Includes the Bluetooth HAL startup hotfix and flasher v1.2. Existing layout retained. Program Flash writes only the application after checking the installed bootloader and partition table; Full Flash writes all four images. Default 2,000,000 baud with descending retries on esptool exit errors after confirming the same device. Explicit erase remains separate. No local build tools required; both builds must pass CI before publishing.
+
+## v0.1.3 - Continuous audio test
+
+- Pair earbuds and wait for BT AUDIO. Hold both buttons, select Audio (or Bluetooth), select Audio test loop, and hold UP to toggle On. Hold both buttons to return home.
+- The original four-note melody repeats with a short rest, independently of menu navigation, with identical left/right PCM. The current mode's normal gain controls apply. Tap UP/DOWN to cycle modes; hold UP/DOWN to adjust gain, with the existing white volume overlay. Each mode retains its own gain, so switching modes can change loudness.
+- The test bypasses mode filters and microphone input so gain alone can be compared. It honors mute, and stops when switched off, streaming stops, or the device restarts. It is not persisted, nor automatically resumed on reconnect. One-shot connection chimes remain independent of gain.
+- TEST ON/BT TEST identifies the active loop; TEST MUTE indicates muting. Microphone remains disabled by default; Wi-Fi and Bluetooth startup are unchanged from the working v0.1.2.
+- Start with the lowest earbud volume and gain; check loudness off-ear first. The existing digital ceiling is not an acoustic safety guarantee. Test audio is not physiological data.
+- Windows flasher v1.2 and the existing release workflow are retained (release title updated). Program Flash can install the firmware without erasing pairings or preferences if compatibility checks pass.

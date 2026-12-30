@@ -73,13 +73,15 @@ void forgetSaved(){
 }
 
 // Audio acquisition and DSP. A2DP always receives 44.1 kHz signed 16-bit stereo.
-// A disabled microphone never starts I2S and sends silence, not synthetic patient audio.
+// A disabled microphone never starts I2S. Output is silence except explicit test audio/chimes.
 StreamBufferHandle_t audioBuf=nullptr;
 std::atomic<bool> micRunning{false}, streamActive{false}, audioMuted{true}, flushAudio{true};
 std::atomic<int> cfgLow{20},cfgHigh{800},cfgGain{0},inputDb{-99};
 std::atomic<uint32_t> underflows{0},overflows{0},clipCount{0};
 std::atomic<int> micError{0};
 std::atomic<uint32_t> chimeRequest{0};
+std::atomic<bool> audioTestEnabled{false}; // session only; not saved in NVS
+AudioTestLoop audioTest; // exclusively owned by the A2DP callback
 // Callback owns its playback cursor; control thread only requests a new chime.
 uint32_t chimeSeen=0; unsigned chimeFrame=0; bool chimePlaying=false;
 portMUX_TYPE samplesMux=portMUX_INITIALIZER_UNLOCKED;
@@ -110,7 +112,7 @@ void audioTask(void*){
     float rms=sqrtf(sq/count)/32768.0f;
     int db=(int)max(-99.0f,20*log10f(max(rms,0.000011f)));
     inputDb=db;
-    if(streamActive && !audioMuted && audioBuf){
+    if(streamActive && !audioMuted && !audioTestEnabled && audioBuf){
       size_t bytes=count*4;
       // Avoid partial stereo frames: one writer, one reader, aligned buffer sizes.
       if(xStreamBufferSpacesAvailable(audioBuf)>=bytes){if(xStreamBufferSend(audioBuf,out,bytes,0)!=bytes)overflows++;}
@@ -139,7 +141,21 @@ int32_t pcmCallback(uint8_t* data,int32_t len){
   memset(data,0,len);
   bool flushing=flushAudio.exchange(false);
   uint32_t request=chimeRequest.load();
-  if(flushing)chimePlaying=false;
+  const bool active=streamActive.load() && !audioMuted.load();
+  const bool testing=audioTestEnabled.load() && active;
+  if(flushing){chimePlaying=false;audioTest.reset();}
+  if(testing){
+    // Continuous test takes priority over one-shot chimes and microphone audio.
+    chimeSeen=request;chimePlaying=false;
+    if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
+    audioTest.setGain(cfgGain.load());
+    for(int32_t i=0;i+3<len;i+=4){
+      int16_t v=audioTest.next(SAMPLE_RATE);
+      memcpy(data+i,&v,2);memcpy(data+i+2,&v,2); // identical L/R samples
+    }
+    return len;
+  }
+  audioTest.reset();
   if(!streamActive || audioMuted){chimeSeen=request;chimePlaying=false;}
   else if(request!=chimeSeen){chimeSeen=request;chimeFrame=0;chimePlaying=true;}
   if(chimePlaying){
@@ -315,7 +331,17 @@ void reconnectSaved(){
   if(!btReady||connecting||connected||scanning){toast("Bluetooth busy");return;}
   memcpy(target,saved,6);targetName=savedName;manualStop=false;attempts=1;nextRetry=0;connectTarget();
 }
+void stopAudioTest(){
+  if(audioTestEnabled.exchange(false)){flushAudio=true;dirty=true;Serial.println("[AUDIO] Loop test stopped");}
+}
+void toggleAudioTest(){
+  if(audioTestEnabled.load()){stopAudioTest();toast("Audio test stopped");return;}
+  if(!streamActive){toast("Connect earbuds first");return;}
+  if(muted){toast("Unmute first");return;}
+  flushAudio=true;audioTestEnabled=true;toast("Audio test looping");
+}
 void disconnectBT(){
+  stopAudioTest();
   manualStop=true;nextRetry=0;pendingConnect=false;streamActive=false;chimeAt=0;
   if(scanning)esp_bt_gap_cancel_discovery();
   if(connected||connecting)esp_a2d_source_disconnect(target);
@@ -343,13 +369,13 @@ void handleBt(const BtEvent& e){
         for(int& g:s.gain)g=min(g,6);flushAudio=true;syncAudio();btStatus="Connected";nextMedia=millis()+200;
       }else if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTED){
         if(!permitted(e.addr))break;
-        connected=false;connecting=false;streamActive=false;chimeAt=0;authorize(nullptr);btStatus="Disconnected";Serial.println("[BT] Disconnected");
+        connected=false;connecting=false;streamActive=false;stopAudioTest();chimeAt=0;authorize(nullptr);btStatus="Disconnected";Serial.println("[BT] Disconnected");
         if(!manualStop&&hasSaved&&memcmp(target,saved,6)==0&&s.reconnect&&attempts<s.retries)nextRetry=millis()+5000;
       }break;
     case AUDIO_STATE:{bool was=streamActive.load();streamActive=connected && !manualStop && e.a==ESP_A2D_AUDIO_STATE_STARTED;
       if(connected)btStatus=streamActive?"Streaming":"Connected";
       if(streamActive&&!was){Serial.println("[BT] Audio stream started");if(chimeOnConnect){chimeAt=millis()+350;chimeOnConnect=false;}}
-      if(!streamActive)chimeAt=0;break;}
+      if(!streamActive){chimeAt=0;stopAudioTest();}break;}
     case MEDIA_ACK:if(connected&&!manualStop&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);break;
     case AUTH_RESULT:if(e.a!=ESP_BT_STATUS_SUCCESS&&permitted(e.addr))toast("Pairing auth failed");break;
   }dirty=true;
@@ -358,7 +384,7 @@ void serviceBT(){
   BtEvent e;while(events&&xQueueReceive(events,&e,0)==pdTRUE)handleBt(e);
   uint32_t now=millis();
   if(profileAt&&(int32_t)(now-profileAt)>=0){profileAt=0;btError="A2DP ready timeout";btStatus="A2DP timeout";toast(btError);}
-  if(chimeAt&&(int32_t)(now-chimeAt)>=0){chimeAt=0;if(streamActive&&!muted){chimeRequest++;toast("Connection chime");}}
+  if(chimeAt&&(int32_t)(now-chimeAt)>=0){chimeAt=0;if(streamActive&&!muted&&!audioTestEnabled){chimeRequest++;toast("Connection chime");}}
   if(scanning && now-scanAt>(uint32_t)(s.scanSec+8)*1000){esp_bt_gap_cancel_discovery();scanAt=now;}
   if(connecting&&now-connectAt>22000){esp_a2d_source_disconnect(target);connectAt=now;toast("Connection timeout");}
   if(nextRetry&&(int32_t)(now-nextRetry)>=0&&!connected&&!connecting&&!scanning){nextRetry=0;attempts++;memcpy(target,saved,6);targetName=savedName;connectTarget();}
@@ -376,14 +402,14 @@ struct Row{String label,value;};
 std::vector<Row> rows(){
   switch(page){
     case Page::Settings:return {{"Bluetooth",""},{"Audio",""},{"Mode filters",""},{"Display & controls",""},{"Diagnostics",""},{"System",""},{"Exit",""}};
-    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",String(s.retries)},{"Connection chime",onOff(s.chime)},{"Reconnect chime",onOff(s.reconnectChime)},{"Play test melody",""},{"Back",""}};
+    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",String(s.retries)},{"Connection chime",onOff(s.chime)},{"Reconnect chime",onOff(s.reconnectChime)},{"Play test melody",""},{"Audio test loop",onOff(audioTestEnabled.load())},{"Back",""}};
     case Page::Discover:{std::vector<Row> v={{scanning?"Stop discovery":"Scan again",String(devices.size())},{"Back",""}};
       for(auto& d:devices)v.push_back({shortText(d.name,23),String(d.rssi)+" dB"});return v;}
-    case Page::Audio:return {{"Microphone",s.mic?"On*":"Off"},{"Wideband override",onOff(s.wide)},{"Gain ceiling",String(s.ceiling)+" dB"},{"Mute",onOff(muted)},{"Output ceiling","-12 dBFS"},{"Noise reduction","Off"},{"Back",""}};
+    case Page::Audio:return {{"Microphone",s.mic?"On*":"Off"},{"Wideband override",onOff(s.wide)},{"Gain ceiling",String(s.ceiling)+" dB"},{"Mute",onOff(muted)},{"Output ceiling","-12 dBFS"},{"Noise reduction","Off"},{"Audio test loop",onOff(audioTestEnabled.load())},{"Back",""}};
     case Page::Modes:return {{"Edit mode",MODE_NAMES[s.mode]},{"High pass",String(s.low[s.mode])+" Hz"},{"Low pass",String(s.high[s.mode])+" Hz"},{"Restore filter",""},{"Back",""}};
     case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Back",""}};
-    case Page::Diagnostics:return {{"BT status",btStatus},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.1-btfix"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
+    case Page::Diagnostics:return {{"BT status",btStatus},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
+    case Page::System:return {{"Firmware","0.1.3"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
     case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
     case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
     case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
@@ -426,14 +452,14 @@ void activate(){
       case 10:{const int v[]={1,3,5,10};s.retries=cycleValue(s.retries,v,4);changed();break;}
       case 11:s.chime=!s.chime;changed();break;
       case 12:s.reconnectChime=!s.reconnectChime;changed();break;
-      case 13:if(!streamActive)toast("Connect earbuds first");else if(muted)toast("Unmute first");else{chimeRequest++;toast("Playing test melody");}break;
-      case 14:back();break;}break;
+      case 13:if(!streamActive)toast("Connect earbuds first");else if(muted)toast("Unmute first");else if(audioTestEnabled)toast("Loop already playing");else{chimeRequest++;toast("Playing test melody");}break;
+      case 14:toggleAudioTest();break;case 15:back();break;}break;
     case Page::Discover:if(cursor==0){if(scanning)esp_bt_gap_cancel_discovery();else beginScan();}
       else if(cursor==1)back();else if(cursor-2<(int)devices.size()){selectedDevice=cursor-2;go(Page::ConfirmPair);}break;
     case Page::ConfirmPair:if(cursor==1&&selectedDevice>=0&&selectedDevice<(int)devices.size())chooseDevice(devices[selectedDevice]);else back();break;
     case Page::Audio:switch(cursor){case 0:go(Page::ConfirmMic);break;case 1:s.wide=!s.wide;syncAudio();changed();break;
       case 2:{const int v[]={12,18,24,30};s.ceiling=cycleValue(s.ceiling,v,4);for(int& g:s.gain)g=min(g,s.ceiling);syncAudio();changed();break;}
-      case 3:muted=!muted;syncAudio();dirty=true;break;case 4:toast("Digital limit, not SPL");break;case 5:toast("Not implemented in V0.1");break;case 6:back();break;}break;
+      case 3:muted=!muted;syncAudio();dirty=true;break;case 4:toast("Digital limit, not SPL");break;case 5:toast("Not implemented in V0.1");break;case 6:toggleAudioTest();break;case 7:back();break;}break;
     case Page::Modes:switch(cursor){case 0:s.mode=wrapIndex(s.mode+1,MODE_COUNT);break;
       case 1:{const int v[]={10,20,30,50,100,150};s.low[s.mode]=cycleValue(s.low[s.mode],v,6);break;}
       case 2:{const int v[]={200,500,800,1500,2000,4000,6000,8000};s.high[s.mode]=cycleValue(s.high[s.mode],v,8);break;}
@@ -470,7 +496,7 @@ void renderMenu(){
   if(page==Page::ConfirmBT)footer="Radio change needs restart";
   if(page==Page::ConfirmReset)footer="Erases settings + BT bonds";
   if(messageUntil&&(int32_t)(messageUntil-millis())>0)footer=message;
-  String status=s.bt?(connected?"BT OK":btReady?"BT":"BT WAIT"):"BT OFF";
+  String status=audioTestEnabled.load()?(muted?"TEST MUTE":"TEST ON"):(s.bt?(connected?"BT OK":btReady?"BT":"BT WAIT"):"BT OFF");
   String signature=String(pageTitle())+"|"+status+"|"+cursor+"|"+footer;
   for(auto &row:v)signature+="|"+row.label+"="+row.value;
   if(menuValid&&signature==lastMenu)return;
@@ -503,7 +529,7 @@ uint16_t heat(float v){if(v>.8)return 0xFFE9;if(v>.55)return 0xD544;if(v>.35)ret
 void renderHome(){
   uint16_t col=ACCENTS[s.mode];bool demo=s.demo; // explicit demo label even if a mic is connected
   menuValid=false;
-  String bt=s.bt?(streamActive?"BT AUDIO":connected?"BT OK":connecting?"BT LINK":btReady?"BT READY":"BT WAIT"):"BT OFF";
+  String bt=audioTestEnabled.load()?(muted?"TEST MUTE":"BT TEST"):(s.bt?(streamActive?"BT AUDIO":connected?"BT OK":connecting?"BT LINK":btReady?"BT READY":"BT WAIT"):"BT OFF");
   const char* labels[]={"ACOUSTIC HR","RESP RATE","EVENTS / 1 MIN","ACOUSTIC RATE","INPUT LEVEL"};
   const char* examples[]={"72 BPM","18 /min","8 events","72 /min","-32 dBFS"};
   String value=demo?String(examples[s.mode]):(s.mode==4&&micRunning?String(inputDb.load())+" dBFS":"--");
@@ -585,12 +611,12 @@ void setup(){
   plot.setColorDepth(8);plotOK=plot.createSprite(240,58)!=nullptr;
   audioBuf=xStreamBufferCreate(4096,4); // ~23 ms of stereo PCM, no capture when disabled
   syncAudio();
-  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.1 BT HOTFIX",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
+  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.3 AUDIO TEST",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
   initWifiOff();
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   if(s.mic){if(!audioBuf||!startMic())toast("Mic init failed");}
-  Serial.printf("Boot: v0.1.2 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
+  Serial.printf("Boot: v0.1.3 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
   dirty=true;
 }
 void loop(){

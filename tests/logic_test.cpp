@@ -37,5 +37,19 @@ int main(){
   int peak=0,nonzero=0;for(unsigned i=0;i<44100;i++){int v=connectionNote(i,44100);peak=std::max(peak,abs(v));if(v)nonzero++;}
   assert(peak>900&&peak<=1024&&nonzero>20000);assert(connectionNote(0,44100)==0);
   assert(connectionNote(44100*16/100,44100)==0);assert(connectionNote(44100*82/100,44100)==0);
+  AudioTestLoop loop;
+  loop.setGain(0); int lowPeak=0, highPeak=0, maxPeak=0;
+  unsigned period=44100*90/100;
+  for(unsigned i=0;i<period;i++)lowPeak=std::max(lowPeak,abs((int)loop.next(44100)));
+  assert(loop.frame==0 && lowPeak>230 && lowPeak<=256);
+  loop.setGain(12);
+  for(unsigned i=0;i<period;i++)highPeak=std::max(highPeak,abs((int)loop.next(44100)));
+  assert(loop.frame==0 && highPeak>lowPeak*3.5 && highPeak<lowPeak*4.2);
+  loop.setGain(30);
+  for(unsigned i=0;i<period*3;i++)maxPeak=std::max(maxPeak,abs((int)loop.next(44100)));
+  assert(loop.frame==0 && maxPeak>7000 && maxPeak<=8192);
+  loop.reset();loop.setGain(30);assert(loop.next(44100)==0);
+  assert(loop.gain<1); // smooth start even at max gain
+  puts("PASS: audio loop wraparound, gain response, startup ramp and peak limit");
   puts("PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds");
 }
