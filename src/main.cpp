@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <driver/i2s.h>
 #include <esp_bt.h>
+#include <esp32-hal-bt.h> // Link Arduino BT HAL to retain controller memory before setup.
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <esp_event.h>
@@ -250,12 +251,24 @@ void clearBonds(){
   free(list);
 }
 bool initBT(){
+  // Arduino ESP32 2.0.17 initArduino() can release all BT controller RAM
+  // if the BT HAL is not linked (weak btInUse() returns false).
+  // Referencing btStarted() links that HAL and its strong btInUse() hook.
+  const bool halStarted=btStarted();
+  const auto controllerState=esp_bt_controller_get_status();
+  Serial.printf("[BT] HAL started=%d; controller state=%d; heap=%u\n",
+                halStarted,(int)controllerState,(unsigned)ESP.getFreeHeap());
+  if(halStarted||controllerState!=ESP_BT_CONTROLLER_STATUS_IDLE)
+    return btStep("Controller must be idle",ESP_ERR_INVALID_STATE);
   events=xQueueCreate(32,sizeof(BtEvent));if(!events){btError="Event queue allocation";return false;}
   esp_err_t release=esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
-  if(release==ESP_ERR_NOT_FOUND)Serial.println("[BT] BLE memory already unavailable");
-  else if(!btStep("BLE memory release",release))return false;
+  if(release==ESP_ERR_INVALID_STATE){
+    // IDF also returns INVALID_STATE when this memory was already released.
+    // If all BT RAM is gone, the following controller init will fail explicitly.
+    Serial.println("[BT] BLE release returned INVALID_STATE while idle; checking Classic controller init");
+  }else if(!btStep("BLE memory release",release))return false;
   esp_bt_controller_config_t cfg=BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-  cfg.mode=ESP_BT_MODE_CLASSIC_BT;cfg.ble_max_conn=0;
+  cfg.mode=ESP_BT_MODE_CLASSIC_BT;
   // IDF 4.4 requires cfg.mode to match controller_enable. Preserve other SDK defaults.
   if(!btStep("Controller init",esp_bt_controller_init(&cfg)))return false;
   if(!btStep("Controller enable",esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT)))return false;
@@ -370,7 +383,7 @@ std::vector<Row> rows(){
     case Page::Modes:return {{"Edit mode",MODE_NAMES[s.mode]},{"High pass",String(s.low[s.mode])+" Hz"},{"Low pass",String(s.high[s.mode])+" Hz"},{"Restore filter",""},{"Back",""}};
     case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Back",""}};
     case Page::Diagnostics:return {{"BT status",btStatus},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.1 TEST"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
+    case Page::System:return {{"Firmware","0.1.1-btfix"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
     case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
     case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
     case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
@@ -572,12 +585,12 @@ void setup(){
   plot.setColorDepth(8);plotOK=plot.createSprite(240,58)!=nullptr;
   audioBuf=xStreamBufferCreate(4096,4); // ~23 ms of stereo PCM, no capture when disabled
   syncAudio();
-  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.1 BENCH / MENU TEST",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
+  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.1 BT HOTFIX",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
   initWifiOff();
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   if(s.mic){if(!audioBuf||!startMic())toast("Mic init failed");}
-  Serial.printf("Boot: v0.1.1 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
+  Serial.printf("Boot: v0.1.1-btfix WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
   dirty=true;
 }
 void loop(){
