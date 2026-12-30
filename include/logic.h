@@ -109,3 +109,27 @@ struct AudioTestLoop {
     return sample;
   }
 };
+
+// Pure inactivity policy. All elapsed-time comparisons tolerate millis wrap.
+struct IdlePower {
+  uint32_t last=0, warningAt=0;
+  bool warning=false;
+  void activity(uint32_t now){last=now;warning=false;}
+  void startWarning(uint32_t now){warning=true;warningAt=now;}
+  bool due(uint32_t now,unsigned minutes)const{return !warning&&now-last>=minutes*60000u;}
+  bool expired(uint32_t now)const{return warning&&now-warningAt>=10000u;}
+  unsigned seconds(uint32_t now)const{return !warning||expired(now)?0:(10000u-(now-warningAt)+999u)/1000u;}
+};
+inline unsigned retryDelayMs(unsigned failures){return failures<=1?1000:failures==2?2000:failures<=5?5000:10000;}
+// Six soft 880 Hz beeps at 0,250,500,1500,1750,2000 ms. No hard edges.
+inline int16_t warningNote(unsigned frame,unsigned fs){
+  if(!fs)return 0;
+  const unsigned starts[]={0,250,500,1500,1750,2000};
+  unsigned duration=fs*150/1000;
+  for(unsigned ms:starts){unsigned start=fs*ms/1000;if(frame<start||frame-start>=duration)continue;
+    unsigned n=frame-start;float env=std::min(1.0f,std::min(n/(fs*.008f),(duration-n)/(fs*.012f)));
+    return (int16_t)(1024.0f*env*sinf(6.28318530718f*880.0f*n/fs));}
+  return 0;
+}
+// Add the alert after listening gain, reserve headroom when necessary.
+inline int16_t mixWarning(int16_t base,int16_t alert){return limitedPCM((float)base+alert);}

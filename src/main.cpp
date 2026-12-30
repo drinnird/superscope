@@ -8,6 +8,10 @@
 #include <esp_netif.h>
 #include <esp_event.h>
 #include <esp_err.h>
+#include <esp_sleep.h>
+#include <esp_system.h>
+#include <driver/rtc_io.h>
+#include <esp_heap_caps.h>
 #include <esp_bt_main.h>
 #include <esp_bt_device.h>
 #include <esp_gap_bt_api.h>
@@ -29,22 +33,30 @@ struct Settings {
   bool bt=true, reconnect=true, scanBoot=true, allDevices=true;
   bool chime=true, reconnectChime=true;
   bool demo=true, mic=MIC_ENABLED_DEFAULT, wide=false, reverse=false, inverted=false;
-  int scanSec=30, retries=5, brightness=70, mode=0, ceiling=24;
+  int scanSec=30, retries=0, brightness=70, mode=0, ceiling=24; // zero = continuous
+  bool autoOff=true, powerBeeps=true, wakeReconnect=true;
+  int idleMinutes=5;
   int gain[MODE_COUNT]={0,0,0,0,0};
   int low[MODE_COUNT],high[MODE_COUNT];
   Settings(){for(int i=0;i<MODE_COUNT;i++){low[i]=DEFAULT_LOW[i];high[i]=DEFAULT_HIGH[i];}}
 } s;
 uint8_t saved[6]={}; String savedName; bool hasSaved=false;
 uint32_t saveAt=0;
+IdlePower powerTimer;
+bool sleeping=false, wakeGuard=false, wokeFromSleep=false;
+uint32_t wakeReleaseAt=0, shutdownAt=0;
+int shutdownPhase=0;
+void startPowerWarning();
 bool dirty=true, muted=false, buttonsResetRequested=false;
 void saveNow(){
   prefs.putBool("bt",s.bt);prefs.putBool("reconn",s.reconnect);prefs.putBool("scanboot",s.scanBoot);
   prefs.putBool("chime",s.chime);prefs.putBool("rechime",s.reconnectChime);
   prefs.putBool("all",s.allDevices);prefs.putBool("demo",s.demo);prefs.putBool("mic",s.mic);
   prefs.putBool("wide",s.wide);prefs.putBool("reverse",s.reverse);prefs.putBool("invert",s.inverted);
-  prefs.putInt("scansec",s.scanSec);prefs.putInt("retries",s.retries);prefs.putInt("bright",s.brightness);
+  prefs.putInt("scansec",s.scanSec);prefs.putInt("retryv2",s.retries);prefs.putInt("bright",s.brightness);
   prefs.putInt("mode",s.mode);prefs.putInt("ceiling",s.ceiling);
   prefs.putBytes("gain",s.gain,sizeof(s.gain));prefs.putBytes("low",s.low,sizeof(s.low));prefs.putBytes("high",s.high,sizeof(s.high));
+  prefs.putBool("autooff",s.autoOff);prefs.putBool("pwbeep",s.powerBeeps);prefs.putBool("wakereconn",s.wakeReconnect);prefs.putInt("idlemin",s.idleMinutes);
   saveAt=0;
 }
 void changed(){saveAt=millis()+1500;dirty=true;}
@@ -53,7 +65,8 @@ void load(){
   s.chime=prefs.getBool("chime",true);s.reconnectChime=prefs.getBool("rechime",true);
   s.allDevices=prefs.getBool("all",true);s.demo=prefs.getBool("demo",true);s.mic=prefs.getBool("mic",MIC_ENABLED_DEFAULT);
   s.wide=prefs.getBool("wide",false);s.reverse=prefs.getBool("reverse",false);s.inverted=prefs.getBool("invert",false);
-  s.scanSec=constrain(prefs.getInt("scansec",30),15,60);s.retries=constrain(prefs.getInt("retries",5),1,10);
+  s.scanSec=constrain(prefs.getInt("scansec",30),15,60);s.retries=constrain(prefs.getInt("retryv2",0),0,10);
+  s.autoOff=prefs.getBool("autooff",true);s.powerBeeps=prefs.getBool("pwbeep",true);s.wakeReconnect=prefs.getBool("wakereconn",true);s.idleMinutes=constrain(prefs.getInt("idlemin",5),1,10);
   s.brightness=constrain(prefs.getInt("bright",70),10,100);s.mode=constrain(prefs.getInt("mode",0),0,4);
   s.ceiling=constrain(prefs.getInt("ceiling",24),0,30);
   if(prefs.isKey("gain")&&prefs.getBytesLength("gain")==sizeof(s.gain))prefs.getBytes("gain",s.gain,sizeof(s.gain));
@@ -81,6 +94,8 @@ std::atomic<uint32_t> underflows{0},overflows{0},clipCount{0};
 std::atomic<int> micError{0};
 std::atomic<uint32_t> chimeRequest{0};
 std::atomic<bool> audioTestEnabled{false}; // session only; not saved in NVS
+std::atomic<bool> warningEnabled{false}, stopMicRequested{false};
+std::atomic<uint32_t> warningRequest{0};
 AudioTestLoop audioTest; // exclusively owned by the A2DP callback
 // Callback owns its playback cursor; control thread only requests a new chime.
 uint32_t chimeSeen=0; unsigned chimeFrame=0; bool chimePlaying=false;
@@ -93,7 +108,7 @@ void syncAudio(){
 void audioTask(void*){
   int16_t in[256],out[512]; Biquad hp,lp; int prevLow=-1,prevHigh=-1;
   float gain=1,desired=1;int prevGain=-1;unsigned dec=0;int16_t peak=0;
-  for(;;){
+  while(!stopMicRequested){
     size_t n=0;
     esp_err_t rc=i2s_read(I2S_NUM_0,in,sizeof(in),&n,pdMS_TO_TICKS(30));
     if(rc!=ESP_OK || !n){vTaskDelay(1);continue;}
@@ -119,6 +134,7 @@ void audioTask(void*){
       else overflows++;
     }
   }
+  micRunning=false;vTaskDelete(nullptr);
 }
 bool startMic(){
   i2s_config_t c={};c.mode=(i2s_mode_t)(I2S_MODE_MASTER|I2S_MODE_RX|I2S_MODE_PDM);
@@ -133,10 +149,12 @@ bool startMic(){
   rc=i2s_set_pin(I2S_NUM_0,&pins);
   if(rc==ESP_OK)rc=i2s_set_pdm_rx_down_sample(I2S_NUM_0,I2S_PDM_DSR_8S);
   if(rc!=ESP_OK){micError=rc;i2s_driver_uninstall(I2S_NUM_0);return false;}
-  if(xTaskCreatePinnedToCore(audioTask,"pdm",4096,nullptr,3,nullptr,1)!=pdPASS){i2s_driver_uninstall(I2S_NUM_0);micError=-1;return false;}
+  micRunning=true;
+  if(xTaskCreatePinnedToCore(audioTask,"pdm",4096,nullptr,3,nullptr,1)!=pdPASS){micRunning=false;i2s_driver_uninstall(I2S_NUM_0);micError=-1;return false;}
   micRunning=true;return true;
 }
-int32_t pcmCallback(uint8_t* data,int32_t len){
+int32_t basePCM(uint8_t* data,int32_t len){
+  if(len==-1){flushAudio=true;return 0;}
   if(len<=0||!data)return 0;
   memset(data,0,len);
   bool flushing=flushAudio.exchange(false);
@@ -179,9 +197,25 @@ int32_t pcmCallback(uint8_t* data,int32_t len){
   return len;
 }
 
+// Alert is mixed AFTER the base path (including test loop), never in analysis.
+int32_t pcmCallback(uint8_t* data,int32_t len){
+  int32_t result=basePCM(data,len);
+  static uint32_t seen=0;static unsigned frame=0;
+  uint32_t req=warningRequest.load();if(req!=seen){seen=req;frame=0;}
+  if(result>0&&warningEnabled&&streamActive&&!audioMuted){
+    for(int32_t i=0;i+3<result;i+=4){
+      if(frame>=SAMPLE_RATE*215/100)break;
+      int16_t a=warningNote(frame++,SAMPLE_RATE),l,r;
+      memcpy(&l,data+i,2);memcpy(&r,data+i+2,2);
+      l=mixWarning(l,a);r=mixWarning(r,a);memcpy(data+i,&l,2);memcpy(data+i+2,&r,2);
+    }
+  }
+  return result;
+}
+
 // Native ESP-IDF 4.4 Bluetooth Classic source. Callbacks post fixed-size events
 // to the Arduino loop; all UI, NVS, connection policy lives on that loop.
-enum EventKind { FOUND, SCAN_STARTED, SCAN_STOPPED, PROFILE_READY, CONNECTION, AUDIO_STATE, MEDIA_ACK, AUTH_RESULT };
+enum EventKind { FOUND, SCAN_STARTED, SCAN_STOPPED, PROFILE_READY, CONNECTION, AUDIO_STATE, MEDIA_ACK, AUTH_RESULT, ACL_UP, ACL_DOWN, SECURITY_REQUEST, PROFILE_DOWN };
 struct BtEvent {EventKind kind; int a=0,b=0;uint8_t addr[6]={};char name[64]={};int rssi=-127;bool audio=false;};
 QueueHandle_t events=nullptr;
 std::atomic<uint32_t> droppedEvents{0};
@@ -209,25 +243,27 @@ void gapCallback(esp_bt_gap_cb_event_t ev,esp_bt_gap_cb_param_t* p){
       e.audio=((cod>>8)&0x1F)==4 || (cod & ((1UL<<18)|(1UL<<21)|(1UL<<22)));
       post(e);break;}
     case ESP_BT_GAP_DISC_STATE_CHANGED_EVT:e.kind=p->disc_st_chg.state==ESP_BT_GAP_DISCOVERY_STARTED?SCAN_STARTED:SCAN_STOPPED;post(e);break;
-    case ESP_BT_GAP_CFM_REQ_EVT:esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda,permitted(p->cfm_req.bda));break;
-    case ESP_BT_GAP_PIN_REQ_EVT:{esp_bt_pin_code_t pin={};memset(pin,'0',sizeof(pin));esp_bt_gap_pin_reply(p->pin_req.bda,permitted(p->pin_req.bda),p->pin_req.min_16_digit?16:4,pin);break;}
+    case ESP_BT_GAP_CFM_REQ_EVT:{e.kind=SECURITY_REQUEST;e.a=1;memcpy(e.addr,p->cfm_req.bda,6);e.b=permitted(e.addr);post(e);esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda,e.b);break;}
+    case ESP_BT_GAP_PIN_REQ_EVT:{e.kind=SECURITY_REQUEST;e.a=2;memcpy(e.addr,p->pin_req.bda,6);e.b=permitted(e.addr);post(e);esp_bt_pin_code_t pin={};memset(pin,'0',sizeof(pin));esp_bt_gap_pin_reply(p->pin_req.bda,permitted(p->pin_req.bda),p->pin_req.min_16_digit?16:4,pin);break;}
     case ESP_BT_GAP_AUTH_CMPL_EVT:e.kind=AUTH_RESULT;e.a=p->auth_cmpl.stat;memcpy(e.addr,p->auth_cmpl.bda,6);post(e);break;
+    case ESP_BT_GAP_ACL_CONN_CMPL_STAT_EVT:e.kind=ACL_UP;e.a=p->acl_conn_cmpl_stat.stat;e.b=p->acl_conn_cmpl_stat.handle;memcpy(e.addr,p->acl_conn_cmpl_stat.bda,6);post(e);break;
+    case ESP_BT_GAP_ACL_DISCONN_CMPL_STAT_EVT:e.kind=ACL_DOWN;e.a=p->acl_disconn_cmpl_stat.reason;e.b=p->acl_disconn_cmpl_stat.handle;memcpy(e.addr,p->acl_disconn_cmpl_stat.bda,6);post(e);break;
     default:break;
   }
 }
 void a2dpCallback(esp_a2d_cb_event_t ev,esp_a2d_cb_param_t* p){
   BtEvent e{};
   switch(ev){
-    case ESP_A2D_PROF_STATE_EVT:if(p->a2d_prof_stat.init_state!=ESP_A2D_INIT_SUCCESS)return;e.kind=PROFILE_READY;break;
-    case ESP_A2D_CONNECTION_STATE_EVT:e.kind=CONNECTION;e.a=p->conn_stat.state;memcpy(e.addr,p->conn_stat.remote_bda,6);break;
-    case ESP_A2D_AUDIO_STATE_EVT:e.kind=AUDIO_STATE;e.a=p->audio_stat.state;break;
+    case ESP_A2D_PROF_STATE_EVT:e.kind=p->a2d_prof_stat.init_state==ESP_A2D_INIT_SUCCESS?PROFILE_READY:PROFILE_DOWN;break;
+    case ESP_A2D_CONNECTION_STATE_EVT:e.kind=CONNECTION;e.a=p->conn_stat.state;e.b=p->conn_stat.disc_rsn;memcpy(e.addr,p->conn_stat.remote_bda,6);break;
+    case ESP_A2D_AUDIO_STATE_EVT:e.kind=AUDIO_STATE;e.a=p->audio_stat.state;memcpy(e.addr,p->audio_stat.remote_bda,6);break;
     case ESP_A2D_MEDIA_CTRL_ACK_EVT:e.kind=MEDIA_ACK;e.a=p->media_ctrl_stat.cmd;e.b=p->media_ctrl_stat.status;break;
     default:return;
   }post(e);
 }
 struct Device{uint8_t addr[6];String name;int rssi;bool audio;};
 std::vector<Device> devices;
-enum class Page { Home, Settings, Bluetooth, Discover, Audio, Display, Modes, Diagnostics, System, ConfirmReset, ConfirmForget, ConfirmMic, ConfirmBT, ConfirmPair };
+enum class Page { Home, Settings, Bluetooth, Discover, Audio, Display, Modes, Power, Diagnostics, System, ConfirmReset, ConfirmForget, ConfirmMic, ConfirmBT, ConfirmPair };
 Page page=Page::Home;int cursor=0;int selectedDevice=-1;
 void go(Page p){page=p;cursor=0;dirty=true;}
 String message;uint32_t messageUntil=0;
@@ -237,9 +273,27 @@ bool btReady=false,scanning=false,connecting=false,connected=false,pendingConnec
 uint8_t target[6]={};String targetName;String btStatus="Starting";
 uint32_t nextRetry=0,nextMedia=0,connectAt=0,scanAt=0,profileAt=0,chimeAt=0;int attempts=0;
 bool wifiInitialized=false,wifiOff=false,chimeOnConnect=false;
-String btError="None",wifiError="None";
+String btError="None",wifiError="None",bondStatus="Unknown",lastLink="None";
+uint32_t lastLinkMs=0,disconnectAt=0;bool disconnectPending=false;
+const char* connName(int n){switch(n){case 0:return "DISCONNECTED";case 1:return "CONNECTING";case 2:return "CONNECTED";case 3:return "DISCONNECTING";default:return "UNKNOWN";}}
+void logBonds(){
+  int n=esp_bt_gap_get_bond_device_num();bool found=false;
+  Serial.printf("[BT %lu] bond count=%d saved=%s\n",(unsigned long)millis(),n,hasSaved?mac(saved).c_str():"none");
+  if(n<0||n>64){bondStatus="Unavailable";return;}
+  if(n){esp_bd_addr_t* list=(esp_bd_addr_t*)malloc(n*sizeof(esp_bd_addr_t));if(!list){bondStatus="No memory";return;}
+    esp_err_t rc=esp_bt_gap_get_bond_device_list(&n,list);
+    if(rc!=ESP_OK){Serial.printf("[BT] bond list error %s\n",esp_err_to_name(rc));free(list);bondStatus="Read error";return;}
+    for(int i=0;i<n;i++){Serial.printf("[BT] bond[%d]=%s\n",i,mac(list[i]).c_str());if(hasSaved&&!memcmp(list[i],saved,6))found=true;}free(list);}
+  bondStatus=!hasSaved?"No saved peer":found?"Present":"Missing";
+  Serial.printf("[BT] saved bond: %s\n",bondStatus.c_str());
+}
+void scheduleRetry(){
+  if(sleeping||manualStop||!hasSaved||memcmp(target,saved,6)||!s.reconnect||(s.retries&&attempts>=s.retries)){nextRetry=0;Serial.println("[BT] retry not scheduled (policy/limit/no saved peer)");return;}
+  unsigned wait=retryDelayMs(attempts);nextRetry=millis()+wait;
+  Serial.printf("[BT %lu] retry in %u ms (attempt %d failed)\n",(unsigned long)millis(),wait,attempts);
+}
 bool btStep(const char* stage,esp_err_t rc){
-  Serial.printf("[BT] %s: %s (0x%x), heap=%u\n",stage,esp_err_to_name(rc),(unsigned)rc,(unsigned)ESP.getFreeHeap());
+  Serial.printf("[BT %lu] %s: %s (0x%x), heap=%u, largest=%u\n",(unsigned long)millis(),stage,esp_err_to_name(rc),(unsigned)rc,(unsigned)ESP.getFreeHeap(),(unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   if(rc!=ESP_OK){btError=String(stage)+": "+esp_err_to_name(rc);btStatus=String(stage)+" failed";return false;}return true;
 }
 bool wifiStep(const char* stage,esp_err_t rc){
@@ -291,6 +345,7 @@ bool initBT(){
   if(!btStep("Bluedroid init",esp_bluedroid_init()))return false;
   if(!btStep("Bluedroid enable",esp_bluedroid_enable()))return false;
   if(!btStep("GAP callback",esp_bt_gap_register_callback(gapCallback)))return false;
+  const uint8_t* local=esp_bt_dev_get_address();if(local)Serial.printf("[BT] local address=%s\n",mac(local).c_str());
   if(!btStep("Device name",esp_bt_dev_set_device_name("Superscope")))return false;
   if(!btStep("Scan mode",esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE)))return false;
   esp_bt_io_cap_t capability=ESP_BT_IO_CAP_NONE;
@@ -302,11 +357,12 @@ bool initBT(){
   if(!btStep("A2DP init",esp_a2d_source_init()))return false;
   btStatus="Starting A2DP";profileAt=millis()+8000;return true;
 }
+void setConnectable(bool enabled){btStep("Connectable policy",esp_bt_gap_set_scan_mode(enabled?ESP_BT_CONNECTABLE:ESP_BT_NON_CONNECTABLE,ESP_BT_NON_DISCOVERABLE));}
 void beginScan(){
   if(!btReady){toast(btError=="None"?String("Bluetooth initializing"):btError);return;}
-  if(connected||connecting){toast("Disconnect first");return;}
+  if(connected||connecting||disconnectPending){toast("Disconnect first");return;}
   if(scanning){go(Page::Discover);return;}
-  devices.clear();manualStop=true;nextRetry=0;authorize(nullptr);pendingConnect=false;
+  devices.clear();manualStop=true;nextRetry=0;authorize(nullptr);setConnectable(false);pendingConnect=false;
   // Inquiry length is in 1.28-second units. Rounded to closest supported value.
   uint8_t units=constrain((int)lroundf(s.scanSec/1.28f),1,48);
   esp_err_t rc=esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY,units,0);
@@ -315,11 +371,11 @@ void beginScan(){
   scanning=true;scanAt=millis();btStatus="Discovering";go(Page::Discover);
 }
 void connectTarget(){
-  pendingConnect=false;if(!btReady||connected||connecting)return;
-  authorize(target);connecting=true;connectAt=millis();btStatus="Connecting";dirty=true;
+  pendingConnect=false;if(!btReady||connected||connecting||sleeping||disconnectPending)return;
+  authorize(target);setConnectable(true);connecting=true;connectAt=millis();btStatus="Connecting";dirty=true;
+  if(attempts<1000000)attempts++;Serial.printf("[BT %lu] attempt=%d peer=%s name=%s bond=%s\n",(unsigned long)connectAt,attempts,mac(target).c_str(),targetName.c_str(),bondStatus.c_str());
   esp_err_t rc=esp_a2d_source_connect(target);
-  if(!btStep("Connect",rc)){connecting=false;authorize(nullptr);btStatus="Connect failed";dirty=true;
-    if(!manualStop&&hasSaved&&memcmp(target,saved,6)==0&&s.reconnect&&attempts<s.retries)nextRetry=millis()+5000;}
+  if(!btStep("Connect",rc)){connecting=false;btStatus="Connect failed";dirty=true;scheduleRetry();}
 }
 void chooseDevice(const Device& d){
   memcpy(target,d.addr,6);targetName=d.name;manualStop=false;attempts=0;nextRetry=0;
@@ -328,8 +384,8 @@ void chooseDevice(const Device& d){
 }
 void reconnectSaved(){
   if(!hasSaved){toast("No saved device");return;}
-  if(!btReady||connecting||connected||scanning){toast("Bluetooth busy");return;}
-  memcpy(target,saved,6);targetName=savedName;manualStop=false;attempts=1;nextRetry=0;connectTarget();
+  if(!btReady||connecting||connected||scanning||disconnectPending){toast("Bluetooth busy");return;}
+  memcpy(target,saved,6);targetName=savedName;manualStop=false;attempts=0;nextRetry=0;logBonds();connectTarget();
 }
 void stopAudioTest(){
   if(audioTestEnabled.exchange(false)){flushAudio=true;dirty=true;Serial.println("[AUDIO] Loop test stopped");}
@@ -343,41 +399,49 @@ void toggleAudioTest(){
 void disconnectBT(){
   stopAudioTest();
   manualStop=true;nextRetry=0;pendingConnect=false;streamActive=false;chimeAt=0;
+  if(btReady)setConnectable(false);
   if(scanning)esp_bt_gap_cancel_discovery();
-  if(connected||connecting)esp_a2d_source_disconnect(target);
+  if(connected||connecting){btStep("Manual disconnect",esp_a2d_source_disconnect(target));disconnectPending=true;disconnectAt=millis();}
   else authorize(nullptr);
   dirty=true;
 }
 void handleBt(const BtEvent& e){
   switch(e.kind){
     case PROFILE_READY:btReady=true;profileAt=0;btError="None";btStatus="Ready";Serial.println("[BT] A2DP profile ready");
-      if(hasSaved&&s.reconnect)reconnectSaved();else if(!hasSaved&&s.scanBoot)beginScan();break;
-    case SCAN_STARTED:scanning=true;btStatus="Discovering";break;
-    case SCAN_STOPPED:scanning=false;if(pendingConnect)connectTarget();else btStatus="Scan complete";break;
+      logBonds();if(hasSaved&&s.reconnect&&(!wokeFromSleep||s.wakeReconnect)&&!sleeping){memcpy(target,saved,6);targetName=savedName;authorize(target);setConnectable(true);nextRetry=millis()+500;btStatus="Reconnecting";}else if(!hasSaved&&s.scanBoot&&!sleeping)beginScan();break;
+    case PROFILE_DOWN:btReady=false;Serial.println("[BT] A2DP profile stopped");break;
+    case SCAN_STARTED:Serial.printf("[BT %lu] inquiry started\n",(unsigned long)millis());scanning=true;btStatus="Discovering";break;
+    case SCAN_STOPPED:Serial.printf("[BT %lu] inquiry ended; %u devices\n",(unsigned long)millis(),(unsigned)devices.size());scanning=false;if(pendingConnect)connectTarget();else btStatus="Scan complete";break;
     case FOUND:{
       if(!scanning||(!s.allDevices&&!e.audio))break;
       bool exists=false;for(auto &d:devices)if(!memcmp(d.addr,e.addr,6)){if(e.name[0])d.name=e.name;d.rssi=e.rssi;exists=true;break;}
-      if(!exists&&devices.size()<24){Device d{};memcpy(d.addr,e.addr,6);d.name=e.name[0]?String(e.name):mac(e.addr);d.rssi=e.rssi;d.audio=e.audio;devices.push_back(d);}break;}
+      if(!exists&&devices.size()<24){Serial.printf("[BT] discovered peer=%s name=%s RSSI=%d audioHint=%d\n",mac(e.addr).c_str(),e.name,e.rssi,e.audio);Device d{};memcpy(d.addr,e.addr,6);d.name=e.name[0]?String(e.name):mac(e.addr);d.rssi=e.rssi;d.audio=e.audio;devices.push_back(d);}break;}
     case CONNECTION:
+      Serial.printf("[BT %lu] A2DP %s peer=%s reason=%d (%s) permitted=%d elapsed=%lu ms\n",(unsigned long)millis(),connName(e.a),mac(e.addr).c_str(),e.b,e.a==0?(e.b==0?"normal/local-or-remote":"abnormal"):"n/a",permitted(e.addr),(unsigned long)(millis()-connectAt));
+      if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTING&&permitted(e.addr)&&!manualStop&&!sleeping){if(!connecting)connectAt=millis();connecting=true;nextRetry=0;btStatus="Connecting";}
+      if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTING&&permitted(e.addr)){disconnectPending=true;disconnectAt=millis();}
       if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTED){
-        if(manualStop||!permitted(e.addr)){uint8_t a[6];memcpy(a,e.addr,6);esp_a2d_source_disconnect(a);break;}
+        if(sleeping||manualStop||!permitted(e.addr)){Serial.printf("[BT] rejecting unselected/late peer %s\n",mac(e.addr).c_str());uint8_t a[6];memcpy(a,e.addr,6);btStep("Reject connection",esp_a2d_source_disconnect(a));break;}
         chimeOnConnect=(hasSaved&&memcmp(saved,e.addr,6)==0)?s.reconnectChime:s.chime;
-        connected=true;connecting=false;manualStop=false;attempts=0;nextRetry=0;
+        connected=true;connecting=false;disconnectPending=false;manualStop=false;lastLinkMs=millis()-connectAt;attempts=0;nextRetry=0;btError="None";
         Serial.printf("[BT] Connected to %s\n",targetName.c_str());
         memcpy(saved,e.addr,6);hasSaved=true;savedName=targetName.length()?targetName:mac(saved);
-        prefs.putBytes("peer",saved,6);prefs.putString("peername",savedName);
+        prefs.putBytes("peer",saved,6);prefs.putString("peername",savedName);logBonds();
         for(int& g:s.gain)g=min(g,6);flushAudio=true;syncAudio();btStatus="Connected";nextMedia=millis()+200;
       }else if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTED){
         if(!permitted(e.addr))break;
-        connected=false;connecting=false;streamActive=false;stopAudioTest();chimeAt=0;authorize(nullptr);btStatus="Disconnected";Serial.println("[BT] Disconnected");
-        if(!manualStop&&hasSaved&&memcmp(target,saved,6)==0&&s.reconnect&&attempts<s.retries)nextRetry=millis()+5000;
+        if(!connected&&!connecting&&!disconnectPending&&nextRetry){Serial.println("[BT] duplicate disconnect while waiting to retry");break;}
+        connected=false;connecting=false;disconnectPending=false;streamActive=false;stopAudioTest();chimeAt=0;btStatus="Disconnected";lastLink=String("A2DP reason ")+e.b;
+        if(manualStop||sleeping)authorize(nullptr);else scheduleRetry();
       }break;
-    case AUDIO_STATE:{bool was=streamActive.load();streamActive=connected && !manualStop && e.a==ESP_A2D_AUDIO_STATE_STARTED;
+    case AUDIO_STATE:{Serial.printf("[BT %lu] audio state=%d peer=%s\n",(unsigned long)millis(),e.a,mac(e.addr).c_str());if(!permitted(e.addr))break;bool was=streamActive.load();streamActive=connected && !manualStop && e.a==ESP_A2D_AUDIO_STATE_STARTED;
       if(connected)btStatus=streamActive?"Streaming":"Connected";
       if(streamActive&&!was){Serial.println("[BT] Audio stream started");if(chimeOnConnect){chimeAt=millis()+350;chimeOnConnect=false;}}
       if(!streamActive){chimeAt=0;stopAudioTest();}break;}
-    case MEDIA_ACK:if(connected&&!manualStop&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);break;
-    case AUTH_RESULT:if(e.a!=ESP_BT_STATUS_SUCCESS&&permitted(e.addr))toast("Pairing auth failed");break;
+    case MEDIA_ACK:Serial.printf("[BT %lu] media ACK cmd=%d status=%d\n",(unsigned long)millis(),e.a,e.b);if(connected&&!manualStop&&!sleeping&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)btStep("Media start",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START));break;
+    case AUTH_RESULT:Serial.printf("[BT %lu] authentication peer=%s status=0x%02x\n",(unsigned long)millis(),mac(e.addr).c_str(),e.a);if(e.a!=ESP_BT_STATUS_SUCCESS&&permitted(e.addr)){btError=String("Auth status ")+e.a;toast("Auth failed; check pairing");}else if(e.a==ESP_BT_STATUS_SUCCESS)logBonds();break;
+    case ACL_UP:case ACL_DOWN:Serial.printf("[BT %lu] ACL %s peer=%s %s=0x%02x handle=%d\n",(unsigned long)millis(),e.kind==ACL_UP?"connect":"disconnect",mac(e.addr).c_str(),e.kind==ACL_UP?"status":"reason",e.a,e.b);if(permitted(e.addr))lastLink=String(e.kind==ACL_UP?"ACL status ":"ACL reason ")+String(e.a,HEX);break;
+    case SECURITY_REQUEST:Serial.printf("[BT %lu] security request type=%d peer=%s accepted=%d\n",(unsigned long)millis(),e.a,mac(e.addr).c_str(),e.b);break;
   }dirty=true;
 }
 void serviceBT(){
@@ -386,9 +450,11 @@ void serviceBT(){
   if(profileAt&&(int32_t)(now-profileAt)>=0){profileAt=0;btError="A2DP ready timeout";btStatus="A2DP timeout";toast(btError);}
   if(chimeAt&&(int32_t)(now-chimeAt)>=0){chimeAt=0;if(streamActive&&!muted&&!audioTestEnabled){chimeRequest++;toast("Connection chime");}}
   if(scanning && now-scanAt>(uint32_t)(s.scanSec+8)*1000){esp_bt_gap_cancel_discovery();scanAt=now;}
-  if(connecting&&now-connectAt>22000){esp_a2d_source_disconnect(target);connectAt=now;toast("Connection timeout");}
-  if(nextRetry&&(int32_t)(now-nextRetry)>=0&&!connected&&!connecting&&!scanning){nextRetry=0;attempts++;memcpy(target,saved,6);targetName=savedName;connectTarget();}
-  if(connected&&!manualStop&&!streamActive&&(int32_t)(now-nextMedia)>=0){nextMedia=now+1500;esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);}
+  if(connecting&&!disconnectPending&&now-connectAt>22000){btStep("Timed out; disconnect",esp_a2d_source_disconnect(target));disconnectPending=true;disconnectAt=now;toast("Connection timeout");}
+  if(disconnectPending&&now-disconnectAt>5000&&!sleeping){disconnectPending=false;connecting=false;connected=false;streamActive=false;lastLink="Disconnect timeout";if(manualStop)authorize(nullptr);Serial.println("[BT] disconnect callback timeout; retry after cooldown");scheduleRetry();if(nextRetry)nextRetry=now+10000;}
+  if(!sleeping&&nextRetry&&(int32_t)(now-nextRetry)>=0&&!connected&&!connecting&&!scanning&&!disconnectPending){nextRetry=0;memcpy(target,saved,6);targetName=savedName;connectTarget();}
+  if(!sleeping&&connected&&!manualStop&&!streamActive&&(int32_t)(now-nextMedia)>=0){nextMedia=now+1500;btStep("Media ready query",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY));}
+  static uint32_t drops=0;if(droppedEvents.load()!=drops){drops=droppedEvents.load();Serial.printf("[BT] event queue drops=%lu\n",(unsigned long)drops);}
 }
 
 // UI: short tap scrolls, hold UP selects, hold DOWN goes back.
@@ -401,15 +467,16 @@ String gainText(){return muted?"MUTE":String("+")+s.gain[s.mode]+" dB";}
 struct Row{String label,value;};
 std::vector<Row> rows(){
   switch(page){
-    case Page::Settings:return {{"Bluetooth",""},{"Audio",""},{"Mode filters",""},{"Display & controls",""},{"Diagnostics",""},{"System",""},{"Exit",""}};
-    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",String(s.retries)},{"Connection chime",onOff(s.chime)},{"Reconnect chime",onOff(s.reconnectChime)},{"Play test melody",""},{"Audio test loop",onOff(audioTestEnabled.load())},{"Back",""}};
+    case Page::Settings:return {{"Bluetooth",""},{"Audio",""},{"Mode filters",""},{"Display & controls",""},{"Power",""},{"Diagnostics",""},{"System",""},{"Exit",""}};
+    case Page::Bluetooth:return {{"Bluetooth power",onOff(s.bt)},{"Discover devices",""},{"Saved device",hasSaved?shortText(savedName,14):"None"},{"Reconnect saved",""},{"Disconnect",""},{"Forget saved",""},{"Auto reconnect",onOff(s.reconnect)},{"Scan on first boot",onOff(s.scanBoot)},{"Scan duration",String(s.scanSec)+" s"},{"Device filter",s.allDevices?"All":"Audio"},{"Retry limit",s.retries?String(s.retries):String("Continuous")},{"Connection chime",onOff(s.chime)},{"Reconnect chime",onOff(s.reconnectChime)},{"Play test melody",""},{"Audio test loop",onOff(audioTestEnabled.load())},{"Back",""}};
     case Page::Discover:{std::vector<Row> v={{scanning?"Stop discovery":"Scan again",String(devices.size())},{"Back",""}};
       for(auto& d:devices)v.push_back({shortText(d.name,23),String(d.rssi)+" dB"});return v;}
     case Page::Audio:return {{"Microphone",s.mic?"On*":"Off"},{"Wideband override",onOff(s.wide)},{"Gain ceiling",String(s.ceiling)+" dB"},{"Mute",onOff(muted)},{"Output ceiling","-12 dBFS"},{"Noise reduction","Off"},{"Audio test loop",onOff(audioTestEnabled.load())},{"Back",""}};
     case Page::Modes:return {{"Edit mode",MODE_NAMES[s.mode]},{"High pass",String(s.low[s.mode])+" Hz"},{"Low pass",String(s.high[s.mode])+" Hz"},{"Restore filter",""},{"Back",""}};
     case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Back",""}};
-    case Page::Diagnostics:return {{"BT status",btStatus},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.3"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
+    case Page::Power:return {{"Auto power off",onOff(s.autoOff)},{"Inactivity timeout",String(s.idleMinutes)+" min"},{"Warning countdown","10 sec"},{"Warning beeps",onOff(s.powerBeeps)},{"Reconnect on wake",onOff(s.wakeReconnect)},{"Power off now",""},{"Back",""}};
+    case Page::Diagnostics:return {{"BT status",btStatus},{"Saved bond",bondStatus},{"Last link event",lastLink},{"Connect attempt",String(attempts)},{"Connect time",String(lastLinkMs)+" ms"},{"Idle seconds",String((millis()-powerTimer.last)/1000)},{"Wake cause",String((int)esp_sleep_get_wakeup_cause())},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micRunning?"Running":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micRunning?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
+    case Page::System:return {{"Firmware","0.1.4"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
     case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
     case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
     case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
@@ -421,7 +488,7 @@ std::vector<Row> rows(){
 const char* pageTitle(){switch(page){
   case Page::Settings:return "SETTINGS";case Page::Bluetooth:return "BLUETOOTH";case Page::Discover:return "DISCOVER AUDIO";
   case Page::Audio:return "AUDIO";case Page::Modes:return "MODE FILTERS";case Page::Display:return "DISPLAY / CONTROLS";
-  case Page::Diagnostics:return "DIAGNOSTICS";case Page::System:return "SYSTEM";case Page::ConfirmReset:return "FACTORY RESET?";
+  case Page::Power:return "POWER";case Page::Diagnostics:return "DIAGNOSTICS";case Page::System:return "SYSTEM";case Page::ConfirmReset:return "FACTORY RESET?";
   case Page::ConfirmForget:return "FORGET SAVED DEVICE?";case Page::ConfirmMic:return "CHANGE MIC DRIVER?";case Page::ConfirmBT:return "CHANGE RADIO POWER?";
   case Page::ConfirmPair:return "PAIR WITH THIS DEVICE?";default:return "";
 }}
@@ -439,17 +506,17 @@ void restart(){saveNow();streamActive=false;audioMuted=true;delay(80);ESP.restar
 int cycleValue(int current,const int* vals,int n){for(int i=0;i<n;i++)if(vals[i]>current)return vals[i];return vals[0];}
 void activate(){
   switch(page){
-    case Page::Settings:{const Page pages[]={Page::Bluetooth,Page::Audio,Page::Modes,Page::Display,Page::Diagnostics,Page::System,Page::Home};go(pages[constrain(cursor,0,6)]);break;}
+    case Page::Settings:{const Page pages[]={Page::Bluetooth,Page::Audio,Page::Modes,Page::Display,Page::Power,Page::Diagnostics,Page::System,Page::Home};go(pages[constrain(cursor,0,7)]);break;}
     case Page::Bluetooth:switch(cursor){
       case 0:go(Page::ConfirmBT);break;case 1:beginScan();break;
       case 2:toast(hasSaved?savedName:"No saved device");break;
       case 3:reconnectSaved();break;case 4:disconnectBT();break;
       case 5:if(connected||connecting)toast("Disconnect first");else if(hasSaved)go(Page::ConfirmForget);else toast("No saved device");break;
-      case 6:s.reconnect=!s.reconnect;if(!s.reconnect)nextRetry=0;changed();break;
+      case 6:s.reconnect=!s.reconnect;if(!s.reconnect){nextRetry=0;if(!connected&&!connecting){authorize(nullptr);setConnectable(false);}}changed();break;
       case 7:s.scanBoot=!s.scanBoot;changed();break;
       case 8:{const int v[]={15,30,60};s.scanSec=cycleValue(s.scanSec,v,3);changed();break;}
       case 9:s.allDevices=!s.allDevices;changed();break;
-      case 10:{const int v[]={1,3,5,10};s.retries=cycleValue(s.retries,v,4);changed();break;}
+      case 10:{const int v[]={0,1,3,5,10};s.retries=cycleValue(s.retries,v,5);changed();break;}
       case 11:s.chime=!s.chime;changed();break;
       case 12:s.reconnectChime=!s.reconnectChime;changed();break;
       case 13:if(!streamActive)toast("Connect earbuds first");else if(muted)toast("Unmute first");else if(audioTestEnabled)toast("Loop already playing");else{chimeRequest++;toast("Playing test melody");}break;
@@ -468,6 +535,7 @@ void activate(){
     case Page::Display:switch(cursor){case 0:s.brightness=s.brightness>=100?10:min(100,s.brightness+10);setBrightness();break;
       case 1:s.inverted=!s.inverted;buttonsResetRequested=true;setOrientation();break;case 2:s.reverse=!s.reverse;buttonsResetRequested=true;break;
       case 3:s.demo=!s.demo;break;case 4:back();break;}changed();break;
+    case Page::Power:switch(cursor){case 0:s.autoOff=!s.autoOff;break;case 1:s.idleMinutes=s.idleMinutes%10+1;break;case 3:s.powerBeeps=!s.powerBeeps;break;case 4:s.wakeReconnect=!s.wakeReconnect;break;case 5:startPowerWarning();buttonsResetRequested=true;break;case 6:back();break;}changed();break;
     case Page::Diagnostics:if(cursor==(int)rows().size()-1)back();break;
     case Page::System:if(cursor==3)restart();else if(cursor==4)go(Page::ConfirmReset);else if(cursor==5)back();break;
     case Page::ConfirmBT:if(cursor==1){s.bt=!s.bt;restart();}else back();break;
@@ -529,7 +597,7 @@ uint16_t heat(float v){if(v>.8)return 0xFFE9;if(v>.55)return 0xD544;if(v>.35)ret
 void renderHome(){
   uint16_t col=ACCENTS[s.mode];bool demo=s.demo; // explicit demo label even if a mic is connected
   menuValid=false;
-  String bt=audioTestEnabled.load()?(muted?"TEST MUTE":"BT TEST"):(s.bt?(streamActive?"BT AUDIO":connected?"BT OK":connecting?"BT LINK":btReady?"BT READY":"BT WAIT"):"BT OFF");
+  String bt="BT OFF";if(s.bt){if(audioTestEnabled)bt=muted?"TEST MUTE":"BT TEST";else if(streamActive)bt="BT AUDIO";else if(connected)bt="BT OK";else if(connecting)bt=String("BT TRY ")+attempts;else if(nextRetry)bt="BT RETRY";else bt=btReady?"BT READY":"BT WAIT";}
   const char* labels[]={"ACOUSTIC HR","RESP RATE","EVENTS / 1 MIN","ACOUSTIC RATE","INPUT LEVEL"};
   const char* examples[]={"72 BPM","18 /min","8 events","72 /min","-32 dBFS"};
   String value=demo?String(examples[s.mode]):(s.mode==4&&micRunning?String(inputDb.load())+" dBFS":"--");
@@ -580,9 +648,63 @@ void renderHome(){
   }
   homeValid=true;
 }
+void startPowerWarning(){
+  powerTimer.startWarning(millis());warningRequest++;warningEnabled=s.powerBeeps&&streamActive&&!muted;
+  volumePopup.cancel();dirty=true;Serial.printf("[POWER %lu] shutdown warning: 10 seconds, audible=%d\n",(unsigned long)millis(),s.powerBeeps&&streamActive&&!muted);
+}
+void cancelPowerWarning(uint32_t now){powerTimer.activity(now);warningEnabled=false;homeValid=menuValid=false;dirty=true;Serial.println("[POWER] warning cancelled by button");}
+void renderPowerWarning(){
+  static int prior=-1;int sec=powerTimer.seconds(millis());if(sleeping)sec=-1;
+  if(!dirty&&prior==sec)return;prior=sec;homeValid=menuValid=false;
+  if(plotOK){plot.fillSprite(BG);plot.setTextColor(0xFE08,BG);plot.drawCentreString(sleeping?"POWERING OFF":"AUTO POWER OFF",120,4,2);pushBand(0,22);
+    plot.fillSprite(PANEL);plot.setTextColor(WHITE,PANEL);plot.drawCentreString(sleeping?String("Disconnecting"):String(sec)+" s",120,8,sleeping?2:4);plot.drawCentreString(sleeping?"Saving power":"Press any button to cancel",120,42,1);pushBand(22,58);
+    plot.fillSprite(BG);if(!sleeping){plot.drawRect(10,12,220,8,DIM);plot.fillRect(11,13,218*sec/10,6,0xFE08);}pushBand(80,55);
+  }else{lcd.fillScreen(BG);lineText("AUTO POWER OFF",20,10);lineText(String(sec)+" s",90,42,WHITE,4);lineText("Press any button to cancel",10,95,WHITE,1);}
+}
+void beginShutdown(){
+  sleeping=true;warningEnabled=false;stopAudioTest();saveNow();manualStop=true;nextRetry=0;pendingConnect=false;chimeAt=0;audioMuted=true;shutdownAt=millis();shutdownPhase=1;dirty=true;
+  Serial.println("[POWER] saving settings and stopping audio");stopMicRequested=true;
+  if(btReady){setConnectable(false);if(scanning)btStep("Sleep cancel scan",esp_bt_gap_cancel_discovery());if(connected&&streamActive)btStep("Sleep media stop",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_STOP));}
+}
+void enterSleep(){
+  // EXT0 GPIO35 and single-pin EXT1 ALL_LOW GPIO0; both active low.
+  esp_err_t a=esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_UP,0);
+  esp_err_t b=esp_sleep_enable_ext1_wakeup(1ULL<<PIN_DOWN,ESP_EXT1_WAKEUP_ALL_LOW);
+  if(a!=ESP_OK||b!=ESP_OK){Serial.printf("[POWER] wake config failed %s / %s; restarting instead of sleeping\n",esp_err_to_name(a),esp_err_to_name(b));delay(50);ESP.restart();return;}
+  rtc_gpio_pullup_en((gpio_num_t)PIN_DOWN);rtc_gpio_pulldown_dis((gpio_num_t)PIN_DOWN);
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH,ESP_PD_OPTION_ON);
+  if(s.mic&&!micRunning&&micError==0){esp_err_t rc=i2s_driver_uninstall(I2S_NUM_0);Serial.printf("[POWER] I2S uninstall: %s\n",esp_err_to_name(rc));pinMode(PIN_PDM_CLK,OUTPUT);digitalWrite(PIN_PDM_CLK,LOW);}
+  lcd.writecommand(0x28);lcd.writecommand(0x10);delay(120);ledcWrite(7,0);ledcDetachPin(PIN_BL);pinMode(PIN_BL,OUTPUT);digitalWrite(PIN_BL,LOW);
+  rtc_gpio_init((gpio_num_t)PIN_BL);rtc_gpio_set_direction((gpio_num_t)PIN_BL,RTC_GPIO_MODE_OUTPUT_ONLY);rtc_gpio_set_level((gpio_num_t)PIN_BL,0);rtc_gpio_hold_en((gpio_num_t)PIN_BL);
+  Serial.printf("[POWER] entering deep sleep; wake GPIO%d or GPIO%d; heap=%u\n",PIN_UP,PIN_DOWN,(unsigned)ESP.getFreeHeap());Serial.flush();esp_deep_sleep_start();
+}
+void servicePower(uint32_t now){
+  if(!sleeping){if(!wakeGuard&&s.autoOff&&powerTimer.due(now,s.idleMinutes)){startPowerWarning();return;}if(powerTimer.expired(now))beginShutdown();return;}
+  if(shutdownPhase==1&&(!streamActive||now-shutdownAt>=600)){streamActive=false;if(btReady&&(connected||connecting))btStep("Sleep disconnect",esp_a2d_source_disconnect(target));shutdownPhase=2;shutdownAt=now;}
+  if(shutdownPhase==2&&((!connected&&!connecting&&!scanning)||now-shutdownAt>=2500)){
+    if(btReady)btStep("Sleep A2DP deinit",esp_a2d_source_deinit());shutdownPhase=3;shutdownAt=now;
+  }
+  if(shutdownPhase==3&&(!btReady||now-shutdownAt>=1000)){
+    if(esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_ENABLED)btStep("Sleep Bluedroid disable",esp_bluedroid_disable());
+    if(esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_INITIALIZED)btStep("Sleep Bluedroid deinit",esp_bluedroid_deinit());
+    if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_ENABLED)btStep("Sleep controller disable",esp_bt_controller_disable());
+    if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_INITED)btStep("Sleep controller deinit",esp_bt_controller_deinit());
+    shutdownPhase=4;
+  }
+  if(shutdownPhase==4&&digitalRead(PIN_UP)==HIGH&&digitalRead(PIN_DOWN)==HIGH)enterSleep();
+}
 Buttons buttons;Debounce upDb,downDb;bool menuHoldLock=false;
 void processButtons(){
   uint32_t now=millis();bool u=upDb.tick(digitalRead(PIN_UP)==LOW,now),d=downDb.tick(digitalRead(PIN_DOWN)==LOW,now);
+  const bool rawPressed=digitalRead(PIN_UP)==LOW||digitalRead(PIN_DOWN)==LOW;
+  if(sleeping)return;
+  if(wakeGuard){powerTimer.activity(now);if(rawPressed||u||d)wakeReleaseAt=now;else if(now-wakeReleaseAt>=35){wakeGuard=false;buttons.state=Buttons::Idle;powerTimer.activity(now);}return;}
+  if(powerTimer.warning){
+    // A manual Power off selection is held when warning begins. Consume that initiating hold.
+    if(buttonsResetRequested){if(!rawPressed&&!u&&!d){buttonsResetRequested=false;buttons.state=Buttons::Idle;}return;}
+    if(rawPressed||u||d){cancelPowerWarning(now);buttons.state=Buttons::WaitRelease;wakeGuard=true;wakeReleaseAt=now;return;}return;
+  }
+  if(rawPressed||u||d)powerTimer.activity(now);
   if(s.reverse^s.inverted)std::swap(u,d); // follows screen orientation; manual override available
   if(buttonsResetRequested){buttons.state=Buttons::WaitRelease;buttonsResetRequested=false;}
   if(!u&&!d)menuHoldLock=false;
@@ -604,6 +726,10 @@ void processButtons(){
 
 void setup(){
   Serial.begin(115200);delay(60);
+  auto cause=esp_sleep_get_wakeup_cause();wokeFromSleep=cause==ESP_SLEEP_WAKEUP_EXT0||cause==ESP_SLEEP_WAKEUP_EXT1;
+  Serial.printf("[SYS] reset=%d wake=%d ext1=0x%llx\n",(int)esp_reset_reason(),(int)cause,(unsigned long long)esp_sleep_get_ext1_wakeup_status());
+  rtc_gpio_hold_dis((gpio_num_t)PIN_BL);rtc_gpio_deinit((gpio_num_t)PIN_BL);
+  rtc_gpio_deinit((gpio_num_t)PIN_UP);rtc_gpio_deinit((gpio_num_t)PIN_DOWN);
   prefs.begin("stetho01",false);load();
   pinMode(PIN_UP,INPUT); // GPIO35 is input-only; board provides external pull-up
   pinMode(PIN_DOWN,INPUT_PULLUP);
@@ -611,20 +737,21 @@ void setup(){
   plot.setColorDepth(8);plotOK=plot.createSprite(240,58)!=nullptr;
   audioBuf=xStreamBufferCreate(4096,4); // ~23 ms of stereo PCM, no capture when disabled
   syncAudio();
-  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.3 AUDIO TEST",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
+  lineText("SUPERSCOPE",6,30,0x6E96,4);lineText("V0.1.4 POWER TEST",6,65,DIM);lineText("Wi-Fi OFF | ECG none",6,85,DIM);
   initWifiOff();
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   if(s.mic){if(!audioBuf||!startMic())toast("Mic init failed");}
-  Serial.printf("Boot: v0.1.3 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
-  dirty=true;
+  Serial.printf("Boot: v0.1.4 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
+  Serial.printf("[POWER] autoOff=%d inactivity=%d min beeps=%d wakeReconnect=%d\n",s.autoOff,s.idleMinutes,s.powerBeeps,s.wakeReconnect);
+  powerTimer.activity(millis());wakeGuard=wokeFromSleep;wakeReleaseAt=millis();dirty=true;
 }
 void loop(){
-  processButtons();serviceBT();uint32_t now=millis();
+  processButtons();serviceBT();uint32_t now=millis();servicePower(now);
   if(saveAt&&(int32_t)(now-saveAt)>=0)saveNow();
   if(messageUntil&&(int32_t)(now-messageUntil)>=0){messageUntil=0;dirty=true;}
   static uint32_t lastDraw=0;
   bool periodic=(page==Page::Home&&now-lastDraw>=150)||(page==Page::Diagnostics&&now-lastDraw>=1000);
-  if(dirty||periodic){if(page==Page::Home)renderHome();else renderMenu();lastDraw=now;dirty=false;}
+  if(powerTimer.warning||sleeping){renderPowerWarning();dirty=false;}else if(dirty||periodic){if(page==Page::Home)renderHome();else renderMenu();lastDraw=now;dirty=false;}
   delay(5);
 }

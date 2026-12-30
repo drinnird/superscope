@@ -52,4 +52,20 @@ int main(){
   assert(loop.gain<1); // smooth start even at max gain
   puts("PASS: audio loop wraparound, gain response, startup ramp and peak limit");
   puts("PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds");
+  IdlePower power;power.activity(100);
+  assert(!power.due(300099,5)&&power.due(300100,5));
+  power.startWarning(300100);assert(power.seconds(300100)==10);
+  assert(power.seconds(309100)==1&&!power.expired(310099));
+  assert(power.expired(310100)&&power.seconds(310100)==0);
+  power.activity(309999);assert(!power.warning&&!power.due(369998,1)&&power.due(369999,1));
+  power.activity(UINT32_MAX-50);assert(!power.due(59948,1)&&power.due(59949,1));
+  power.startWarning(UINT32_MAX-20);assert(!power.expired(9978)&&power.expired(9979));
+  assert(retryDelayMs(1)==1000&&retryDelayMs(2)==2000&&retryDelayMs(3)==5000&&retryDelayMs(6)==10000);
+  const unsigned fs=44100;int groups=0;bool was=false;int maxAlert=0;
+  // Measure occupied 10-ms windows, ignoring zero crossings within each beep.
+  for(unsigned ms=0;ms<2300;ms+=10){bool active=false;for(unsigned i=fs*ms/1000;i<fs*(ms+10)/1000;i++){int16_t w=warningNote(i,fs);active|=w!=0;maxAlert=std::max(maxAlert,abs((int)w));assert(abs((int)mixWarning(8000,w))<=8192);}if(active&&!was)groups++;was=active;}
+  assert(groups==6&&maxAlert>900&&maxAlert<=1024);
+  assert(warningNote(fs,fs)==0&&warningNote(fs*215/100,fs)==0);
+  assert(mixWarning(1234,0)==1234&&mixWarning(1000,500)==1500);
+  puts("PASS: inactivity timeout, reset/cancel, countdown, rollover, retry delays, six-beep envelope and mixed limiter");
 }

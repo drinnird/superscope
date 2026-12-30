@@ -32,3 +32,7 @@ Version numbers are proposed milestones, not delivery dates. Advance only after 
 ### v0.1.3 audio test milestone
 
 Continuous session-only stereo test loop through all mode screens and menus. Validate audible gain changes, mute/unmute, uninterrupted audio across menu navigation, per-mode gain memory, and automatic stop on disconnect. Keep microphone disabled and Wi-Fi initialized but off. Next milestone remains v0.2.0 live microphone audio. Flasher remains v1.2.
+
+### v0.1.4 power and reconnect milestone
+
+Source includes configurable idle timer, ten-second mixed warning, consumed cancel/wake gesture, graceful shutdown, deep sleep and expanded Bluetooth diagnostics/retry. Acceptance: capture clean cold boot and reconnection logs; confirm no accidental pairing, repeat reconnect over power cycles and sleep; test 1- and 10-minute timeout, cancellation in every menu and held buttons, six warning beeps over test melody, wake using each physical button, and battery standby draw. No claims of actual reconnection speed or standby current until measured. Next gate remains v0.2.0 live microphone acquisition.
