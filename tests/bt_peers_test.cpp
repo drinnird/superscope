@@ -16,6 +16,25 @@ int main(){
   persisted.count=255;assert(!persisted.valid());
   Catalog invalid=c;memset(invalid.peers[0].name,'X',64);assert(!invalid.valid());
   invalid=c;invalid.peers[1]=invalid.peers[0];assert(!invalid.valid());
+  using A=StartupAction;
+  // Cold boot and deep-sleep wake are fresh sessions, irrespective of previous manual actions.
+  assert(startupAction(false,false,false,true,true,false,false,true)==A::Reconnect);
+  assert(startupAction(false,false,false,true,true,true,true,true)==A::Reconnect);
+  assert(startupAction(false,false,false,true,true,true,false,true)==A::Idle);
+  assert(startupAction(false,false,false,false,true,false,true,true)==A::Idle);
+  assert(startupAction(false,false,false,false,true,true,true,true)==A::Idle);
+  assert(startupAction(true,false,false,true,true,false,true,true)==A::Idle);
+  assert(startupAction(false,true,false,true,true,true,true,true)==A::Idle);
+  assert(startupAction(false,false,true,true,true,false,true,true)==A::Idle);
+  assert(startupAction(false,false,false,true,false,false,true,true)==A::Discover);
+  assert(startupAction(false,false,false,true,false,false,true,false)==A::Idle);
+  assert(startupAction(true,true,false,true,false,false,true,true)==A::Idle);
+  // Same-session manual pause suppresses retries; restart clears only volatile state.
+  bool stopped=true, paused=true;
+  assert(!retryAllowed(stopped,paused,false,true,true,true,0,0));
+  stopped=paused=false;
+  assert(startupAction(stopped,paused,false,true,true,true,true,true)==A::Reconnect);
+  assert(retryAllowed(stopped,paused,false,true,true,true,0,0));
   assert(retryAllowed(false,false,false,true,true,true,1,3));
   assert(!retryAllowed(true,false,false,true,true,true,1,3));
   assert(!retryAllowed(false,true,false,true,true,true,1,3));
@@ -26,5 +45,5 @@ int main(){
   assert(!retryAllowed(false,false,false,true,false,true,1,0));
   assert(retryAllowed(false,false,false,true,true,true,100,0));
   assert(terminalForTarget(a,a,true)&&!terminalForTarget(a,b,true)&&!terminalForTarget(a,a,false));
-  puts("PASS: saved catalog, targeted erase, bounded capacity, retry and terminal-event policy");
+  puts("PASS: saved catalog, targeted erase, bounded capacity, startup, session pause, retry and terminal-event policy");
 }

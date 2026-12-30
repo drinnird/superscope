@@ -63,7 +63,8 @@ uint8_t saved[6]={}; String savedName; bool hasSaved=false;
 ssbt::Catalog savedPeers;
 bool reconnectPaused=false;
 void persistPeers(){if(prefs.putBytes("peers1",&savedPeers,sizeof(savedPeers))!=sizeof(savedPeers))Serial.println("[BT] peer list save failed");}
-void pauseReconnect(bool pause){if(reconnectPaused==pause)return;reconnectPaused=pause;if(!prefs.putBool("btpause",pause))Serial.println("[BT] pause save failed");}
+// Manual disconnect/switch suppression is session-only; user settings and bonds persist.
+void pauseReconnect(bool pause){reconnectPaused=pause;}
 void rememberPeer(const uint8_t* addr,const String& name){
   int i=savedPeers.find(addr);if(i>=0&&name==savedPeers.peers[i].name)return;
   if(savedPeers.upsert(addr,name.c_str()))persistPeers();else Serial.println("[BT] saved list full");
@@ -105,7 +106,7 @@ void load(){
   hasSaved=prefs.isKey("peer")&&prefs.getBytesLength("peer")==6;
   if(hasSaved)prefs.getBytes("peer",saved,6);
   savedName=prefs.isKey("peername")?prefs.getString("peername",""):String();
-  reconnectPaused=prefs.getBool("btpause",false);
+  reconnectPaused=false; // Ignore legacy persistent btpause; a new boot starts a new session.
   if(prefs.isKey("peers1")&&prefs.getBytesLength("peers1")==sizeof(savedPeers)){
     if(prefs.getBytes("peers1",&savedPeers,sizeof(savedPeers))!=sizeof(savedPeers)||!savedPeers.valid())savedPeers=ssbt::Catalog{};
   }
@@ -828,7 +829,12 @@ void handleBt(const BtEvent& e){
   switch(e.kind){
     case LAB_COMPARE:break;
     case PROFILE_READY:btReady=true;profileAt=0;btError="None";btStatus="Ready";Serial.println("[BT] A2DP profile ready");
-      importBonds();logBonds();manualStop=reconnectPaused;if(hasSaved&&!manualStop&&s.reconnect&&(!wokeFromSleep||s.wakeReconnect)&&!sleeping){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}else if(!hasSaved&&s.scanBoot&&!sleeping&&!manualStop)beginScan();break;
+      importBonds();logBonds();{
+        const auto action=ssbt::startupAction(manualStop,reconnectPaused,sleeping,s.reconnect,hasSaved,wokeFromSleep,s.wakeReconnect,s.scanBoot);
+        Serial.printf("[BT] startup: wake=%d auto=%d wakeReconnect=%d saved=%d paused=%d stopped=%d action=%s\n",wokeFromSleep,s.reconnect,s.wakeReconnect,hasSaved,reconnectPaused,manualStop,action==ssbt::StartupAction::Reconnect?"reconnect":action==ssbt::StartupAction::Discover?"discover":"idle");
+        if(action==ssbt::StartupAction::Reconnect){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}
+        else if(action==ssbt::StartupAction::Discover)beginScan();
+      }break;
     case PROFILE_DOWN:btReady=false;Serial.println("[BT] A2DP profile stopped");break;
     case SCAN_STARTED:Serial.printf("[BT %lu] inquiry started\n",(unsigned long)millis());scanning=true;btStatus="Discovering";break;
     case SCAN_STOPPED:Serial.printf("[BT %lu] inquiry ended; %u devices\n",(unsigned long)millis(),(unsigned)devices.size());scanning=false;if(pendingConnect)connectTarget();else btStatus="Scan complete";break;

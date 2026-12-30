@@ -28,6 +28,14 @@ struct Catalog {
   }
   bool erase(const uint8_t* addr){int i=find(addr);if(i<0)return false;for(unsigned j=i+1;j<count;++j)peers[j-1]=peers[j];peers[--count]=Peer{};return true;}
 };
+// Startup policy is independent of the previous session's manual-disconnect pause.
+// A manual action in the current session still takes priority over startup.
+enum class StartupAction { Idle, Reconnect, Discover };
+inline StartupAction startupAction(bool stopped,bool paused,bool sleeping,bool autoReconnect,bool hasPreferred,bool wokeFromSleep,bool reconnectOnWake,bool scanOnBoot){
+  if(stopped||paused||sleeping)return StartupAction::Idle;
+  if(hasPreferred)return autoReconnect&&(!wokeFromSleep||reconnectOnWake)?StartupAction::Reconnect:StartupAction::Idle;
+  return scanOnBoot?StartupAction::Discover:StartupAction::Idle;
+}
 inline bool retryAllowed(bool stopped,bool paused,bool sleeping,bool autoReconnect,bool hasPreferred,bool targetIsPreferred,int attempts,int limit){
   return !stopped&&!paused&&!sleeping&&autoReconnect&&hasPreferred&&targetIsPreferred&&(!limit||attempts<limit);
 }
