@@ -81,3 +81,7 @@ Use the pinned [ESP-IDF 4.4.7 I2S reference](https://docs.espressif.com/projects
 ## Checkpoint G references
 
 See [CHECKPOINT-G.md](CHECKPOINT-G.md) for Syntiant datasheet, Soldered pinout, ESP-IDF RTC pad hold and ESP-DSP FFT example. Adopt clock-stop sleep (no power wire change); reference-inspired original fixed-size FFT, benchmark before adopting optimized dependencies. No upstream code copied.
+
+## Checkpoint H — AVRCP transition review
+
+Reviewed ESP-IDF 4.4.7 AVRCP API (https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/bluetooth/esp_avrc.html) and BlueALSA native/soft volume architecture (https://github.com/arkq/bluez-alsa/blob/master/doc/bluealsad.8.rst). Keep serialized absolute-volume commands and capability/ACK gates; steady native mode uses unity PCM scaling. Temporary ramped attenuation during nonzero downward changes is Superscope-specific engineering policy, not a borrowed algorithm or calibrated receiver volume model. A peer may itself generate transients or mute during changes; test hardware before declaring resolution.

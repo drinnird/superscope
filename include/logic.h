@@ -8,12 +8,12 @@ enum class Gesture { None, UpTap, DownTap, UpHold, DownHold, BothTap, BothHold }
 struct Buttons {
   enum State { Idle, Single, Chord, WaitRelease } state=Idle;
   bool up=false, held=false;
-  uint32_t started=0, repeated=0;
+  uint32_t started=0;
   Gesture tick(bool u, bool d, uint32_t now) {
     if(state==WaitRelease) { if(!u&&!d) state=Idle; return Gesture::None; }
     if(state==Idle) {
       if(!u&&!d) return Gesture::None;
-      started=repeated=now; held=false; up=u;
+      started=now; held=false; up=u;
       state=u&&d?Chord:Single; return Gesture::None;
     }
     uint32_t age=now-started;
@@ -28,8 +28,8 @@ struct Buttons {
       if(!held) return age>=500?(up?Gesture::UpHold:Gesture::DownHold):(up?Gesture::UpTap:Gesture::DownTap);
       return Gesture::None;
     }
-    if(age>=500 && (!held || now-repeated>=250)) {
-      held=true; repeated=now; return up?Gesture::UpHold:Gesture::DownHold;
+    if(age>=500 && !held) {
+      held=true; return up?Gesture::UpHold:Gesture::DownHold;
     }
     return Gesture::None;
   }
@@ -139,7 +139,7 @@ inline int stepVolume(int current,int delta){return std::max(0,std::min(100,curr
 struct ListeningLevel {
   float level=0;
   void reset(){level=0;}
-  float nextScale(float target){level+=(target-level)*.001f;return level;}
+  float nextScale(float target){level+=(target-level)*.001f;if(target==0&&level<1.0f/8192)level=0;return level;}
   float next(int pct){return nextScale(std::max(0,std::min(100,pct))*.01f);}
 };
 // 30% corresponds to the original chime amplitude. Independent of listening gain/volume.

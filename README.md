@@ -1,3 +1,5 @@
+> **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
+
 > **Checkpoint G (current development):** Read [CHECKPOINT-G.md](CHECKPOINT-G.md) first. Clock-stop sleep and raw spectrum lab added; experimental source only. Do not use the historical production upload instructions below for this archive. Use a separate test repo or `superscope-dev` branch, with no active release workflow in the test repo. Six bench targets; no Android app or patient use.
 
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
@@ -14,7 +16,7 @@ Upload the **contents** of this source archive into the root of `https://github.
 
 Open https://github.com/drinnird/superscope/releases/latest after success. Download **SuperscopeFlasher-Windows-x64.zip**, extract it completely and open `SuperscopeFlasher.exe`. The app automatically discovers and downloads the latest compatible firmware. Optional manual firmware ZIP: **Superscope-Firmware-ESP32.zip**. SHA-256 sidecars are also published. Do not flash the source ZIP or flasher ZIP.
 
-Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Program Flash for a compatible installed system (Full Flash for initial installation) and confirm. No mic is needed. Wi-Fi driver initialized and radio stopped, Bluetooth Classic on, initial discovery automatic, mic disabled by default, labeled demo UI. Hold both buttons to open settings; tap up/down to cycle modes, hold up/down for listening volume. Flashing requires a USB data cable; Windows may require a USB-UART driver. The initial update does not erase existing NVS unless you explicitly use Erase entire flash or Erase & Flash. Preserve setting requires a compatible existing layout.
+Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Program Flash for a compatible installed system (Full Flash for initial installation) and confirm. No mic is needed. Wi-Fi driver initialized and radio stopped, Bluetooth Classic on, initial discovery automatic, mic disabled by default, labeled demo UI. Hold both buttons to open settings; in Checkpoint H tap up/down for listening volume and hold up/down to cycle modes once. Flashing requires a USB data cable; Windows may require a USB-UART driver. The initial update does not erase existing NVS unless you explicitly use Erase entire flash or Erase & Flash. Preserve setting requires a compatible existing layout.
 
 ## v0.1.6 — AVRCP volume control (current source candidate)
 

@@ -22,6 +22,23 @@ struct Session {
    if((sent==0&&value!=0)||value>sent+8){fallback();return false;}
    confirmed=value;active=Remote;return true;}
  bool notify(int value){if(active!=Remote||blocked||pending||value<0||value>127||value==confirmed)return false;confirmed=value;sentPct=fromWire(value);return true;}
- int target(int pct)const{return active==Waiting?-1:active==Remote?(pct==0?0:(((pending||sentPct!=pct)&&toWire(pct)<confirmed)?-1:100)):clampPct(pct);}
+ // Initial negotiation remains silent. During normal native adjustments,
+ // temporarily attenuate (never boost) instead of cutting the PCM stream.
+ // The remote gain curve is unknown: this ratio is an engineering guard,
+ // not a calibrated prediction of earbud SPL. Restore unity after ACK.
+ int target(int pct)const{
+   pct=clampPct(pct);
+   if(active==Waiting)return -1;
+   if(active!=Remote)return pct;
+   if(!pct)return 0;
+   if(pending||sentPct!=pct){
+     int high=confirmed;
+     if(pending&&sent>high)high=sent;
+     const int requested=toWire(pct);
+     if(high>requested){const int scale=100*requested/high;return scale>0?scale:1;}
+   }
+   return 100;
+ }
+ int alertTarget(int pct)const{const int t=target(pct);return t<=0?0:(active==Remote?t:100);}
 };
 }

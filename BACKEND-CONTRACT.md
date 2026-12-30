@@ -1,3 +1,5 @@
+> **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
+
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
 
 > **Checkpoint D status:** [CHECKPOINT-D.md](CHECKPOINT-D.md) is the current development guide. Historical release and Checkpoint C descriptions below are retained for context. Experimental live SPP source is now wired in the separate `tdisplay_spp_lab` environment; not compiled or hardware verified. No Android app.
@@ -61,3 +63,7 @@ See [CHECKPOINT-F.md](CHECKPOINT-F.md) for binary Audio/End payloads, session in
 ## Checkpoint G
 
 No schema or wire changes. Mic startup readiness and RTC clock-stop are internal lifecycle changes. Spectrum lab is local and experimental; do not advertise it as a remote feature. Android application remains deferred.
+
+## Checkpoint H playback compatibility
+
+No schema or protocol changes. Remote volume edits use the same revised transition policy as local taps. Native output returns to unity after accepted response; transient nonzero attenuation is based on requested versus confirmed/possibly in-flight wire values, not a calibrated earbud gain curve. Initial negotiation and explicit mute remain silent; zero volume ramps local playback/notifications to silence. Recording and analysis are unchanged.

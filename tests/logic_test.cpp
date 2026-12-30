@@ -9,7 +9,8 @@ int main(){
   assert(b.tick(0,1,300)==G::None);
   assert(b.tick(0,1,800)==G::DownHold);
   assert(b.tick(0,1,1000)==G::None);
-  assert(b.tick(0,1,1050)==G::DownHold);
+  assert(b.tick(0,1,1050)==G::None);
+  assert(b.tick(0,1,1099)==G::None);
   assert(b.tick(0,0,1100)==G::None);
   assert(b.tick(1,0,2000)==G::None);
   assert(b.tick(1,1,2070)==G::None);
@@ -19,6 +20,11 @@ int main(){
   assert(b.tick(1,1,4000)==G::None);
   assert(b.tick(0,1,4100)==G::BothTap);
   assert(b.tick(0,0,4200)==G::None);
+  // One mode step per hold, no tap on release; delayed polling still classifies release.
+  Buttons h;assert(h.tick(true,false,5000)==G::None);assert(h.tick(true,false,5500)==G::UpHold);
+  assert(h.tick(true,false,9000)==G::None);assert(h.tick(false,false,9001)==G::None);
+  assert(h.tick(false,true,10000)==G::None);assert(h.tick(false,false,10500)==G::DownHold);
+  assert(h.tick(true,false,11000)==G::None);assert(h.tick(false,false,11499)==G::UpTap);
   assert(wrapIndex(-1,5)==4 && wrapIndex(5,5)==0);
   Debounce d; assert(!d.tick(true,0)); assert(!d.tick(true,29)); assert(d.tick(true,30));
   Biquad hi,lo; hi.configure(44100,20,true);lo.configure(44100,800,false);

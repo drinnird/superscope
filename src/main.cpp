@@ -119,7 +119,8 @@ std::atomic<bool> warningEnabled{false}, stopMicRequested{false};
 std::atomic<uint32_t> warningRequest{0};
 std::atomic<int> playbackTarget{-1}; // -1: silent negotiation, otherwise effective digital percent
 std::atomic<int> playbackCurve{0};
-ListeningLevel listeningLevel; // owned by A2DP callback
+std::atomic<int> playbackAlertTarget{0};
+ListeningLevel listeningLevel, alertLevel; // owned by A2DP callback
 AudioTestLoop audioTest; // exclusively owned by the A2DP callback
 // Callback owns its playback cursor; control thread only requests a new chime.
 uint32_t chimeSeen=0; unsigned chimeFrame=0; bool chimePlaying=false;
@@ -405,35 +406,34 @@ bool startMic(){
 #endif
   micRunning=true;return true;
 }
-int32_t basePCM(uint8_t* data,int32_t len){
+// Render the source without volume scaling; one final pass handles smooth
+// listening and notification levels. A pending downward AVRCP request no
+// longer discards queued PCM or resets the reference melody.
+int32_t basePCM(uint8_t* data,int32_t len,int target,bool& isAlert){
   if(len==-1){flushAudio=true;return 0;}
   if(len<=0||!data)return 0;
   memset(data,0,len);
   bool flushing=flushAudio.exchange(false);
-  if(playbackTarget.load()<=0){if(flushing){chimePlaying=false;audioTest.reset();}if(playbackTarget.load()==0){chimeSeen=chimeRequest.load();chimePlaying=false;}listeningLevel.reset();if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}return len;}
-  uint32_t request=chimeRequest.load();
   const bool active=streamActive.load() && !audioMuted.load();
-  const bool testing=audioTestEnabled.load() && active;
-  if(flushing||!active){listeningLevel.reset();}
+  uint32_t request=chimeRequest.load();
+  if(flushing||!active||target<0){listeningLevel.reset();alertLevel.reset();}
   if(flushing){chimePlaying=false;audioTest.reset();}
-  if(testing){
-    // Continuous test takes priority over one-shot chimes and microphone audio.
+  if(target<0||!active){
+    if(!active){chimeSeen=request;chimePlaying=false;}
+    if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
+    return len;
+  }
+  if(audioTestEnabled.load()){
     chimeSeen=request;chimePlaying=false;
     if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
-    audioTest.setGain(30); // fixed reference signal: test listening volume, not mic gain
-    const float levelTarget=ssvolume::softwareScale(playbackTarget.load(),playbackCurve.load());
-    for(int32_t i=0;i+3<len;i+=4){
-      int16_t v=limitedPCM(audioTest.next(SAMPLE_RATE)*listeningLevel.nextScale(levelTarget));
-      memcpy(data+i,&v,2);memcpy(data+i+2,&v,2); // identical L/R samples
-    }
+    audioTest.setGain(30);
+    for(int32_t i=0;i+3<len;i+=4){int16_t v=audioTest.next(SAMPLE_RATE);memcpy(data+i,&v,2);memcpy(data+i+2,&v,2);}
     return len;
   }
   audioTest.reset();
-  if(!streamActive || audioMuted){chimeSeen=request;chimePlaying=false;}
-  else if(request!=chimeSeen){chimeSeen=request;chimeFrame=0;chimePlaying=true;}
+  if(request!=chimeSeen){chimeSeen=request;if(target>0){chimeFrame=0;chimePlaying=true;}}
   if(chimePlaying){
-    // Bypass gain, honor mute, use fixed low-level original four-note melody.
-    // Drain live PCM during the chime so old audio cannot play afterwards.
+    isAlert=true;
     if(audioBuf){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}
     for(int32_t i=0;i+3<len;i+=4){
       int16_t v=notificationPCM(connectionNote(chimeFrame++,SAMPLE_RATE),cfgNotification.load());
@@ -443,33 +443,38 @@ int32_t basePCM(uint8_t* data,int32_t len){
     return len;
   }
   if(audioBuf){
-    if(flushing || !micRunning || audioMuted || !streamActive){ // drain stale audio on mute/disconnect
-      uint8_t trash[128];for(int i=0;i<33;i++){if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;}return len;
-    }
+    if(flushing||!micRunning){uint8_t trash[128];for(int i=0;i<33;i++)if(!xStreamBufferReceive(audioBuf,trash,sizeof(trash),0))break;return len;}
     size_t got=xStreamBufferReceive(audioBuf,data,(size_t)len & ~size_t(3),0);
     if(got<(size_t)len)underflows++;
-    const float levelTarget=ssvolume::softwareScale(playbackTarget.load(),playbackCurve.load());
-    for(int32_t i=0;i+3<len;i+=4){float level=listeningLevel.nextScale(levelTarget);int16_t l,r;
-      memcpy(&l,data+i,2);memcpy(&r,data+i+2,2);l=limitedPCM(l*level);r=limitedPCM(r*level);
-      memcpy(data+i,&l,2);memcpy(data+i+2,&r,2);
-    }
   }
   return len;
 }
 
-// Alert is mixed AFTER the base path (including test loop), never in analysis.
+// The raw recording/analysis path remains independent of these playback ramps.
 int32_t pcmCallback(uint8_t* data,int32_t len){
-  int32_t result=basePCM(data,len);
+  const int target=playbackTarget.load();
+  const float levelTarget=ssvolume::softwareScale(target,playbackCurve.load());
+  const float alertTarget=ssvolume::softwareScale(playbackAlertTarget.load(),0);
+  bool isAlert=false;
+  int32_t result=basePCM(data,len,target,isAlert);
   static uint32_t seen=0;static unsigned frame=0;
   uint32_t req=warningRequest.load();if(req!=seen){seen=req;frame=0;}
-  if(result>0&&warningEnabled&&streamActive&&!audioMuted&&playbackTarget.load()>0){
-    for(int32_t i=0;i+3<result;i+=4){
-      if(frame>=SAMPLE_RATE*215/100)break;
-      int16_t a=notificationPCM(warningNote(frame++,SAMPLE_RATE),cfgNotification.load()),l,r;
-      memcpy(&l,data+i,2);memcpy(&r,data+i+2,2);
-      if(abs((int)l+a)>8192||abs((int)r+a)>8192)limiterCount++;
-      l=mixWarning(l,a);r=mixWarning(r,a);memcpy(data+i,&l,2);memcpy(data+i+2,&r,2);
-    }
+  if(result<=0)return result;
+  if(target<0||!streamActive.load()||audioMuted.load()){
+    memset(data,0,result);listeningLevel.reset();alertLevel.reset();return result;
+  }
+  const bool warning=warningEnabled.load();
+  const int notif=cfgNotification.load();
+  for(int32_t i=0;i+3<result;i+=4){
+    const float level=listeningLevel.nextScale(levelTarget);
+    const float alert=alertLevel.nextScale(target==0?0:alertTarget);
+    const float scale=isAlert?alert:level;
+    int16_t l,r;memcpy(&l,data+i,2);memcpy(&r,data+i+2,2);
+    float a=0;
+    if(warning&&frame<SAMPLE_RATE*215/100)a=notificationPCM(warningNote(frame++,SAMPLE_RATE),notif)*alert;
+    float left=l*scale+a,right=r*scale+a;
+    if(fabsf(left)>8192||fabsf(right)>8192)limiterCount++;
+    l=limitedPCM(left);r=limitedPCM(right);memcpy(data+i,&l,2);memcpy(data+i+2,&r,2);
   }
   return result;
 }
@@ -569,6 +574,7 @@ uint8_t nextRcLabel(){rcLabel=(rcLabel+1)%14;return rcLabel;}
 void publishVolume(){
   int next=connected&&!sleeping&&!manualStop?volSession.target(s.volume):-1;
   playbackCurve=volSession.active==ssvolume::Remote?0:s.volumeCurve;
+  playbackAlertTarget=next<0?0:volSession.alertTarget(s.volume);
   if(playbackTarget.exchange(next)!=next)dirty=true;
 }
 void volumeFallback(const char* why){
@@ -591,7 +597,7 @@ void startVolumeSession(){
 }
 void endVolumeSession(){volSession=ssvolume::Session();rcLinked=false;rcCapsKnown=false;rcVolumeCap=false;rcSubscribed=false;rcReason="Disconnected";publishVolume();}
 void serviceVolume(uint32_t now){
-  if(!connected||sleeping||manualStop){playbackTarget=-1;return;}
+  if(!connected||sleeping||manualStop){playbackAlertTarget=0;playbackTarget=-1;return;}
   if(lastMethod!=s.volumeMethod){
     lastMethod=s.volumeMethod;
     if(s.volumeMethod==ssvolume::Software){volumeFallback("Software selected");}
@@ -842,7 +848,7 @@ std::vector<Row> rows(){
     case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Back",""}};
     case Page::Power:return {{"Auto power off",onOff(s.autoOff)},{"Inactivity timeout",String(s.idleMinutes)+" min"},{"Warning countdown","10 sec"},{"Warning beeps",onOff(s.powerBeeps)},{"Reconnect on wake",onOff(s.wakeReconnect)},{"Power off now",""},{"Back",""}};
     case Page::Diagnostics:return {{"BT status",btStatus},{"Saved bond",bondStatus},{"Last link event",lastLink},{"Connect attempt",String(attempts)},{"Connect time",String(lastLinkMs)+" ms"},{"Idle seconds",String((millis()-powerTimer.last)/1000)},{"Wake cause",String((int)esp_sleep_get_wakeup_cause())},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micReady?"Running":micRunning?"Warming":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micReady?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Limiter samples",String(limiterCount.load())},{"Volume method",methodName()},{"Volume active",activeVolumeName()},{"AVRCP status",rcReason},{"AVRCP capability",rcCapsKnown?(rcVolumeCap?"Yes":"No"):"Unknown"},{"Earbud volume",volSession.confirmed<0?String("Unknown"):String(ssvolume::fromWire(volSession.confirmed))+"%"},{"Volume pending",onOff(volSession.pending)},{"Settings rev",String(companionSettings.rev)},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.6"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
+    case Page::System:return {{"Firmware","0.1.7-H"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
     case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
     case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
     case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
@@ -1122,8 +1128,8 @@ void processButtons(){
   if(menuHoldLock&&(g==Gesture::UpHold||g==Gesture::DownHold))return;
   if(g==Gesture::BothHold){if(page==Page::Home){volumePopup.cancel();go(Page::Settings);}else {if(scanning){manualStop=true;pendingConnect=false;esp_bt_gap_cancel_discovery();}go(Page::Home);}return;}
   if(page==Page::Home){
-    if(g==Gesture::UpTap||g==Gesture::DownTap){localSet("mode",wrapIndex(s.mode+(g==Gesture::UpTap?1:-1),MODE_COUNT));volumePopup.cancel();}
-    else if(g==Gesture::UpHold||g==Gesture::DownHold){localSet("volume_pct",stepVolume(s.volume,g==Gesture::UpHold?5:-5));volumePopup.show(g==Gesture::UpHold,u,d,now);dirty=true;}
+    if(g==Gesture::UpTap||g==Gesture::DownTap){localSet("volume_pct",stepVolume(s.volume,g==Gesture::UpTap?5:-5));volumePopup.show(g==Gesture::UpTap,u,d,now);dirty=true;}
+    else if(g==Gesture::UpHold||g==Gesture::DownHold){localSet("mode",wrapIndex(s.mode+(g==Gesture::UpHold?1:-1),MODE_COUNT));volumePopup.cancel();dirty=true;}
     else if(g==Gesture::BothTap){localSet("mute",!muted);}
     syncAudio();return;
   }
@@ -1133,7 +1139,7 @@ void processButtons(){
   else if(g==Gesture::BothTap){back();}
 }
 
-// Common live settings adapter. No SPP service is enabled in v0.1.6.
+// Common live settings adapter; SPP is enabled only in the dedicated lab build.
 // Future authenticated JSON dispatcher must invoke on the main task, never a BT callback.
 sscontrol::Result applyCompanionSettings(uint32_t expected,const sscontrol::Edit* edits,size_t n){
   companionSettings.observe(sscontrol::capture(s,muted,audioTestEnabled.load()));
@@ -1253,9 +1259,9 @@ void setup(){
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   #ifdef SUPERSCOPE_RECORD_LAB
-  Serial.println("[REC-LAB] Checkpoint G; USB 2000000 baud, REC START / REC STOP; no SPP or patient use");
+  Serial.println("[REC-LAB] Checkpoint H; USB 2000000 baud, REC START / REC STOP; no SPP or patient use");
   #elif defined(SUPERSCOPE_MIC_LAB)
-  Serial.println("[MIC-LAB] Checkpoint G; local mic enable only; no SPP/recording; bench use");
+  Serial.println("[MIC-LAB] Checkpoint H; local mic enable only; no SPP/recording; bench use");
 #endif
   if(s.mic){if(!micPinsOk||!audioBuf||!startMic())toast("Mic init failed");}
   Serial.printf("Boot: dev-G WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());

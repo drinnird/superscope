@@ -1,3 +1,5 @@
+> **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
+
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
 
 # Superscope development roadmap
@@ -77,3 +79,7 @@ Experimental one-shot native SPP service and USB-confirmed numeric pairing now i
 - v0.3.0 advanced independently: raw Hann FFT waterfall in `tdisplay_spectrum_lab`, portable tests pass; target performance and hardware validity pending. Signal-quality/contact classification and physiological algorithms not implemented.
 - v0.1.7 and v0.2.x remain gated on independent target and hardware verification before concurrent SPP recording. Android app deferred. Optional AGC OFF by default when later implemented.
 - [Current build and acceptance guide](CHECKPOINT-G.md). No production release.
+
+## Checkpoint H — owner feedback on listening controls
+
+Owner reports substantially louder volume and audible cutoff artifacts during held volume adjustments. Source review identified the hard PCM gate during downward AVRCP requests. Replace with temporary ramped attenuation during confirmed native sessions, retaining initial silent negotiation, zero/mute and output ceiling. Tap volume +/-5%; hold 500 ms changes mode once; unchanged two-button/menu behavior. Host tests pass; target compile and off-ear A/B listening validation still needed. No other roadmap features advanced.

@@ -1,3 +1,5 @@
+> **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
+
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
 
 > **Checkpoint D status:** [CHECKPOINT-D.md](CHECKPOINT-D.md) is the current development guide. Historical release and Checkpoint C descriptions below are retained for context. Experimental live SPP source is now wired in the separate `tdisplay_spp_lab` environment; not compiled or hardware verified. No Android app.
@@ -38,14 +40,14 @@ This project uses PlatformIO espressif32 6.9.0 (Arduino ESP32 2.0.17 / ESP-IDF 4
 
 | Gesture | Listening screen | Menus |
 |---|---|---|
-| Tap UP | Next mode (wrap) | Move up |
-| Tap DOWN | Previous mode (wrap) | Move down |
-| Hold UP | +5% listening volume, repeats every 250 ms | Select/confirm once |
-| Hold DOWN | -5% listening volume, repeats every 250 ms | Back once |
+| Tap UP | +5% listening volume | Move up |
+| Tap DOWN | -5% listening volume | Move down |
+| Hold UP | Next mode (wrap), once | Select/confirm once |
+| Hold DOWN | Previous mode (wrap), once | Back once |
 | Tap both | Mute/unmute | Back |
 | Hold both 1.5 s | Settings | Exit to listening |
 
-Hold threshold 500 ms; debounce 30 ms; chord window 120 ms. A long press does not also change modes. Volume popup stays while held and for one second after release; volume text is white. Manual gain is configured per mode in Audio settings and retained across startup/reconnection; the output ramps from zero. The 24 dB default gain ceiling and -12 dBFS fixed peak limit are engineering test settings, **not** a calibrated acoustic exposure limit.
+Hold threshold 500 ms; debounce 30 ms; chord window 120 ms. A long press changes mode once and does not also change volume. Volume popup stays for one second after each short click; volume text is white. Manual gain is configured per mode in Audio settings and retained across startup/reconnection; the output ramps from zero. The 24 dB default gain ceiling and -12 dBFS fixed peak limit are engineering test settings, **not** a calibrated acoustic exposure limit.
 
 ## Menu coverage
 
@@ -88,8 +90,8 @@ With the microphone connected, Settings > Audio > Microphone > Enable & reboot. 
 
 - [ ] Original board boots and shows discovery list with Wi-Fi off.
 - [ ] UP/DOWN directions match physical enclosure orientation; adjust rotation/reverse if needed.
-- [ ] Hold both to exit discovery; tap through all five modes both directions.
-- [ ] Hold each button: listening volume changes and mode does not change on release.
+- [ ] Hold both to exit discovery; hold each button to cycle through all five modes in both directions.
+- [ ] Tap each button: listening volume changes by 5%; hold changes mode once without a volume change on release.
 - [ ] Hold both: settings; navigate, select, back, and exit.
 - [ ] Change brightness/filter, wait 2 seconds, restart; confirm settings persisted.
 - [ ] Put earbuds into pairing mode; scan, confirm selected device, check BT AUDIO status (quiet test chime, then silence).

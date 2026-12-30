@@ -19,8 +19,5 @@ PASS: mock native SPP adapter lifecycle, denied open, approved framed request, t
 PASS: recording session, queue overflow/sample gap, exact cap, capture fault, stop, abandon, PCM and CRC; queue 4280 bytes
 PASS: C++ to Python wire/CRC interoperability, WAV byte accuracy, known gaps, missing frames, malformed data, missing END and complete recording
 PASS: schema descriptors match all 41 C++ entries
-/tmp/tmp8gvc27pj/dist/Superscope-Firmware-ESP32.zip
+/tmp/tmpqclfze5w/dist/Superscope-Firmware-ESP32.zip
 PASS: synthetic bench package manifest/hashes and invalid partition rejection (no actual firmware)
-
-PlatformIO install attempt: package unavailable in this runtime; no ESP32 target build.
-Windows flasher byte comparison passed (13 files); bench workflow YAML parsed, six targets.
