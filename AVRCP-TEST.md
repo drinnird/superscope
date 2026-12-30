@@ -1,3 +1,5 @@
+> **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
+
 > **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
 
 > **Checkpoint D status:** [CHECKPOINT-D.md](CHECKPOINT-D.md) is the current development guide. Historical release and Checkpoint C descriptions below are retained for context. Experimental live SPP source is now wired in the separate `tdisplay_spp_lab` environment; not compiled or hardware verified. No Android app.
@@ -20,3 +22,7 @@ This release is source only. Use GitHub Actions; flash with Program Flash only i
 - Native/software architectural reference: https://github.com/arkq/bluez-alsa
 
 No external project source copied. The host tests cover policy/mapping/ramp, not Bluetooth interoperability or acoustics. Future Android SPP integration remains deferred to its firmware milestone; no Android app source.
+
+## Checkpoint I regression
+
+Disable Settings > Display > Volume popup, return home, verify waveform remains visible and footer updates by 5%. Restart/wake and verify popup preference persists; enable it again and verify the one-second overlay. Deliberately mute, restart and verify Mute is Off (zero saved volume remains zero). Test rapid single taps at a modest level off-ear; collect `[AVRCP]` command/response counts and underruns. Native sends after 120 ms of quiet or a 350 ms burst, at least 180 ms apart except initial negotiation or zero. Outstanding replies can extend the delay. Compare Software mode if any pop remains; restore Auto and reconnect afterward.

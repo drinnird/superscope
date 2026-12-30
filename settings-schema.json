@@ -1,6 +1,6 @@
 {
   "protocol_version": 1,
-  "schema_version": 3,
+  "schema_version": 4,
   "baseline": "0.1.6",
   "transport": "not enabled; planned authenticated Classic SPP",
   "mode_order": [
@@ -535,6 +535,15 @@
         "0": "Linear",
         "1": "dB (-40 dB range)"
       }
+    },
+    {
+      "key": "volume_popup",
+      "min": 0,
+      "max": 1,
+      "storage": "nvs",
+      "policy": "live",
+      "kind": "boolean",
+      "menu_choices": null
     }
   ],
   "future_settings": [

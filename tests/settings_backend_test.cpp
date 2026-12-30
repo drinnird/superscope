@@ -3,7 +3,7 @@
 #include <cstdio>
 using namespace sscontrol;
 int main(){
- Settings s; bool muted=false; Backend b; Snapshot x;
+ Settings s; bool muted=DEFAULT_USER_MUTE; assert(!muted&&s.volumePopup); Backend b; Snapshot x;
  assert(b.observe(capture(s,muted,false))); assert(b.rev==1);
  assert(!b.observe(capture(s,muted,false)));
  // All schema entries unique, every live field can be read and written.
@@ -43,6 +43,8 @@ int main(){
  Edit tooHigh{"gain_db.4",61};assert(b.propose(b.rev,&tooHigh,1,x)==Result::Invalid);
  Edit noChange{"volume_pct",85};assert(b.propose(b.rev,&noChange,1,x)==Result::Ok);assert(equal(b.state,x));
  assert(!b.observe(x));
- assert(count==41);
- puts("Settings backend: all tests passed (41 fields)");
+ Edit popup{"volume_popup",0};assert(b.propose(b.rev,&popup,1,x)==Result::Ok);materialize(x,s,muted);assert(!s.volumePopup&&capture(s,muted,true).value[find("volume_popup")]==0);
+ assert(schema[find("volume_popup")].persistent&& !schema[find("mute")].persistent);
+ assert(count==42);
+ puts("Settings backend: all tests passed (42 fields)");
 }

@@ -10,7 +10,7 @@ int main(){using namespace ssapi;using namespace sscontrol;
   assert(send(false,"{\"op\":\"hello\",\"protocol\":1}").find("UNAUTHORIZED")!=std::string::npos);
   assert(send(true,"{\"op\":\"get_state\"}").find("HELLO_REQUIRED")!=std::string::npos);
   assert(send(true,"{\"op\":\"hello\",\"protocol\":2}").find("UNSUPPORTED_PROTOCOL")!=std::string::npos);
-  assert(send(true,"{\"op\":\"hello\",\"protocol\":1}").find(token)!=std::string::npos);
+  auto hello=send(true,"{\"op\":\"hello\",\"protocol\":1}");assert(hello.find(token)!=std::string::npos&&hello.find("\"schema_version\":4")!=std::string::npos);
   std::string all;for(unsigned i=0;i<pages;i++)all+=send(true,"{\"op\":\"get_schema\",\"page\":"+std::to_string(i)+"}");
   auto st=send(true,"{\"op\":\"get_state\"}");for(const auto& d:schema){assert(all.find(std::string("\"")+d.key+"\"")!=std::string::npos);assert(st.find(std::string("\"")+d.key+"\"")!=std::string::npos);}
   auto set=[&](uint32_t rev,const char* t,const std::string& vals){return send(true,"{\"op\":\"set\",\"boot_session\":\""+std::string(t)+"\",\"if_rev\":"+std::to_string(rev)+",\"values\":"+vals+"}");};

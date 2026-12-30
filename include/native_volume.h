@@ -8,15 +8,30 @@ inline int fromWire(int v){return (v*100+63)/127;}
 inline float softwareScale(int p,int curve){p=clampPct(p);if(!p)return 0;return curve?powf(10.0f,(-40.0f*(100-p)/100)/20):p*.01f;}
 enum Method { Auto=0, Native=1, Software=2 };
 enum Active { Waiting, Local, Remote };
+// Coalesce quick edits, but bound latency during a continuous burst.
+constexpr uint32_t QuietMs=120, MaxBurstMs=350, MinCommandMs=180;
 // Single in-flight command. IDF 4.4.7 responses have no transaction label.
 // After a timeout, never reuse this session for native commands.
 struct Session {
  Active active=Local; bool blocked=false, pending=false; int confirmed=-1, sent=-1, sentPct=-1; uint32_t since=0;
+ bool queued=false; int desired=-1; uint32_t editAt=0,burstAt=0;
  void begin(uint32_t now,int method,bool available){*this=Session();since=now;if(method!=Software&&available)active=Waiting;}
- void fallback(){active=Local;blocked=true;pending=false;confirmed=-1;}
+ void fallback(){active=Local;blocked=true;pending=false;confirmed=-1;queued=false;}
  bool expired(uint32_t now)const{return (active==Waiting&&!pending&&now-since>=3000)||(pending&&now-since>=1500);}
  bool wants(int pct)const{return !pending&&!blocked&&(active==Waiting||(active==Remote&&sentPct!=pct));}
- void request(int pct,uint32_t now){pending=true;sentPct=pct;sent=toWire(pct);since=now;}
+ bool ready(int pct,uint32_t now){
+   pct=clampPct(pct);
+   if(active==Waiting)return wants(pct); // first negotiation is never delayed
+   if(active!=Remote||blocked){queued=false;return false;}
+   if(pct==sentPct){queued=false;desired=pct;return false;}
+   if(!queued){queued=true;burstAt=now;desired=pct;editAt=now;}
+   else if(desired!=pct){desired=pct;editAt=now;}
+   if(pending)return false;
+   if(pct==0)return true; // zero must not wait for the batching timer
+   return now-since>=MinCommandMs && (now-editAt>=QuietMs || now-burstAt>=MaxBurstMs);
+ }
+ bool acceptNotification(int value,int requested){return !wants(requested)&&notify(value);}
+ void request(int pct,uint32_t now){queued=false;desired=pct;pending=true;sentPct=pct;sent=toWire(pct);since=now;}
  bool ack(int value){if(!pending||blocked||value<0||value>127)return false;pending=false;
    // Do not enable unity playback if zero was refused or a large upward mismatch occurs.
    if((sent==0&&value!=0)||value>sent+8){fallback();return false;}

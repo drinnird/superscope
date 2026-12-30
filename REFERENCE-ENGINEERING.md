@@ -1,3 +1,5 @@
+> **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
+
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
 
 # Superscope reference-first engineering plan
@@ -85,3 +87,7 @@ See [CHECKPOINT-G.md](CHECKPOINT-G.md) for Syntiant datasheet, Soldered pinout, 
 ## Checkpoint H — AVRCP transition review
 
 Reviewed ESP-IDF 4.4.7 AVRCP API (https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/bluetooth/esp_avrc.html) and BlueALSA native/soft volume architecture (https://github.com/arkq/bluez-alsa/blob/master/doc/bluealsad.8.rst). Keep serialized absolute-volume commands and capability/ACK gates; steady native mode uses unity PCM scaling. Temporary ramped attenuation during nonzero downward changes is Superscope-specific engineering policy, not a borrowed algorithm or calibrated receiver volume model. A peer may itself generate transients or mute during changes; test hardware before declaring resolution.
+
+## Checkpoint I — coalescing
+
+Retain the pinned [Espressif AVRCP API](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/bluetooth/esp_avrc.html), one outstanding command, and the separate requested/confirmed state. The 120/350/180 ms scheduling constants are original engineering choices, not Bluetooth requirements or a clinically validated setting. No external source imported. Sink-side transients require hardware comparison.

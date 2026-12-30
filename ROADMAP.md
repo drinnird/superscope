@@ -1,3 +1,5 @@
+> **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
+
 > **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
 
 > **Checkpoint F (current development):** See [CHECKPOINT-F.md](CHECKPOINT-F.md) for the raw PCM recording bench. New `tdisplay_record_lab` target only; no Android app or live SPP recording. Existing release and earlier checkpoint descriptions are historical. Target and hardware verification pending.
@@ -83,3 +85,7 @@ Experimental one-shot native SPP service and USB-confirmed numeric pairing now i
 ## Checkpoint H — owner feedback on listening controls
 
 Owner reports substantially louder volume and audible cutoff artifacts during held volume adjustments. Source review identified the hard PCM gate during downward AVRCP requests. Replace with temporary ramped attenuation during confirmed native sessions, retaining initial silent negotiation, zero/mute and output ceiling. Tap volume +/-5%; hold 500 ms changes mode once; unchanged two-button/menu behavior. Host tests pass; target compile and off-ear A/B listening validation still needed. No other roadmap features advanced.
+
+## Checkpoint I — owner feedback
+
+Owner reports louder playback and reduced, quieter but occasional pops after H. I adds popup preference, explicit startup mute reset and all-boot release guard, and AVRCP edit batching. Retest off-ear at modest volume with the same earbuds and compare Native versus Software. Pending target compilation and acoustic validation; the remaining roadmap is unchanged.

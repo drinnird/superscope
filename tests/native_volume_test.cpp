@@ -31,5 +31,22 @@ int main(){
  float previous=smooth.level;for(int i=0;i<10000;i++){float next=smooth.nextScale(.5f);assert(next>0&&next<=previous&&previous-next<.001f);previous=next;}
  assert(fabsf(smooth.level-.5f)<.001f);for(int i=0;i<20000;i++)smooth.nextScale(0);assert(smooth.level==0);
  ListeningLevel ramp;assert(ramp.nextScale(1)<.01f);for(int i=0;i<10000;i++)ramp.nextScale(1);assert(ramp.level>.99f&&ramp.level<=1);ramp.reset();assert(ramp.level==0);
- puts("Native volume policy tests passed");
+ // Rapid taps: one final hardware command, no local silent gap.
+ s.begin(0,Auto,true);assert(s.ready(50,0));s.request(50,0);assert(s.ack(toWire(50)));
+ assert(!s.ready(45,200));assert(!s.ready(40,250));assert(!s.ready(35,300));
+ assert(!s.acceptNotification(toWire(45),35)); // do not overwrite unsent local edit
+ assert(s.target(35)>0&&s.target(35)<100);
+ assert(!s.ready(35,419));assert(s.ready(35,420));s.request(35,420);
+ assert(!s.ready(30,450));assert(!s.acceptNotification(toWire(35),30));assert(s.ack(toWire(35)));
+ assert(!s.ready(30,599));assert(s.ready(30,600));s.request(30,600);assert(s.ack(toWire(30)));
+ assert(s.ready(0,601));assert(s.target(0)==0);s.request(0,601);assert(s.ack(0));
+ assert(s.acceptNotification(toWire(10),0));assert(s.confirmed==toWire(10));
+ // Continuous burst gets a bounded send opportunity even without quiet time.
+ s.begin(0,Auto,true);s.request(50,0);assert(s.ack(toWire(50)));
+ for(uint32_t t=200;t<550;t+=50)assert(!s.ready(45-int((t-200)/50)*5,t));
+ assert(s.ready(10,550));
+ // Unsending the change cancels a batch; timer arithmetic survives wraparound.
+ s.begin(0,Auto,true);s.request(50,0);assert(s.ack(toWire(50)));assert(!s.ready(45,200));assert(!s.ready(50,250));assert(!s.ready(50,600));
+ s.begin(0xffffff00u,Auto,true);s.request(50,0xffffff00u);assert(s.ack(toWire(50)));assert(!s.ready(45,0xfffffff0u));assert(s.ready(45,0x68u));
+ puts("Native volume policy tests passed (including coalescing, queued edit protection and zero)");
 }

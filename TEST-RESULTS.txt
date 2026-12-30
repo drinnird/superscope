@@ -2,11 +2,11 @@ PASS: audio loop wraparound, gain response, startup ramp and peak limit
 PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds
 PASS: inactivity timeout, reset/cancel, countdown, rollover, retry delays, six-beep envelope and mixed limiter
 PASS: independent volume ramp, zero and max, notification scale, reference melody volume ratio
-Native volume policy tests passed
-Settings backend: all tests passed (41 fields)
+Native volume policy tests passed (including coalescing, queued edit protection and zero)
+Settings backend: all tests passed (42 fields)
 PASS: framed control split input, repeated frames and malformed header
 PASS: strict bounded control JSON, types, duplicates, overflow and command fields
-PASS: authorization gate, hello, 41 settings, 7 schema pages, stale writes, atomicity, confirmation policies, busy and frame limits (max state 916 bytes)
+PASS: authorization gate, hello, 42 settings, 7 schema pages, stale writes, atomicity, confirmation policies, busy and frame limits (max state 936 bytes)
 PASS: fragmented/coalesced frames, reply IDs, state coalescing, authorization, stale events, congestion, timeout, overflow, bad frame and short write; session 8320 bytes
 PASS: approved encrypted link ownership, stale generations, partial frame and congestion deadlines, close quarantine
 PASS: USB opt-in, real endpoint dispatch, bounded input, shutdown revocation and hello reset
@@ -18,6 +18,8 @@ PASS: spectrum DC rejection, 991 Hz bin, dBFS amplitude, clipping and bounds
 PASS: mock native SPP adapter lifecycle, denied open, approved framed request, transient data copy, power revocation and callback queue overflow (not target SDK)
 PASS: recording session, queue overflow/sample gap, exact cap, capture fault, stop, abandon, PCM and CRC; queue 4280 bytes
 PASS: C++ to Python wire/CRC interoperability, WAV byte accuracy, known gaps, missing frames, malformed data, missing END and complete recording
-PASS: schema descriptors match all 41 C++ entries
-/tmp/tmpqclfze5w/dist/Superscope-Firmware-ESP32.zip
+PASS: schema descriptors match all 42 C++ entries
+/tmp/tmph1r4p5lc/dist/Superscope-Firmware-ESP32.zip
 PASS: synthetic bench package manifest/hashes and invalid partition rejection (no actual firmware)
+PASS: Windows flasher tree byte-for-byte identical to Checkpoint H
+ESP32 compilation and acoustic tests: NOT RUN in this environment.

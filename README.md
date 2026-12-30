@@ -1,3 +1,5 @@
+> **Current checkpoint I:** See [CHECKPOINT-I.md](CHECKPOINT-I.md). Optional persistent volume popup, explicit unmuted startup, boot button release guard and coalesced native volume commands. Schema 4 (42 settings). Earlier checkpoint/release instructions below are historical; use the bench workflow only.
+
 > **Current checkpoint H:** See [CHECKPOINT-H.md](CHECKPOINT-H.md) for revised controls and smooth AVRCP transitions. Earlier instructions are historical where they conflict. Build using the experimental GitHub Actions workflow, not the historical release workflow.
 
 > **Checkpoint G (current development):** Read [CHECKPOINT-G.md](CHECKPOINT-G.md) first. Clock-stop sleep and raw spectrum lab added; experimental source only. Do not use the historical production upload instructions below for this archive. Use a separate test repo or `superscope-dev` branch, with no active release workflow in the test repo. Six bench targets; no Android app or patient use.

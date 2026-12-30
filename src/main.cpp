@@ -61,7 +61,7 @@ bool sleeping=false, wakeGuard=false, wokeFromSleep=false;
 uint32_t wakeReleaseAt=0, shutdownAt=0;
 int shutdownPhase=0;
 void startPowerWarning();
-bool dirty=true, muted=false, buttonsResetRequested=false;
+bool dirty=true, muted=DEFAULT_USER_MUTE, buttonsResetRequested=false;
 void saveNow(){
   prefs.putBool("bt",s.bt);prefs.putBool("reconn",s.reconnect);prefs.putBool("scanboot",s.scanBoot);
   prefs.putBool("chime",s.chime);prefs.putBool("rechime",s.reconnectChime);
@@ -70,6 +70,7 @@ void saveNow(){
   prefs.putInt("scansec",s.scanSec);prefs.putInt("retryv2",s.retries);prefs.putInt("bright",s.brightness);
   prefs.putInt("mode",s.mode);prefs.putInt("ceiling",s.ceiling);
   prefs.putInt("volpct",s.volume);prefs.putInt("notifpct",s.notification);
+  prefs.putBool("volpopup",s.volumePopup);
   prefs.putInt("volmethod",s.volumeMethod);prefs.putInt("volcurve",s.volumeCurve);
   prefs.putBytes("gain",s.gain,sizeof(s.gain));prefs.putBytes("low",s.low,sizeof(s.low));prefs.putBytes("high",s.high,sizeof(s.high));
   prefs.putBool("autooff",s.autoOff);prefs.putBool("pwbeep",s.powerBeeps);prefs.putBool("wakereconn",s.wakeReconnect);prefs.putInt("idlemin",s.idleMinutes);
@@ -77,6 +78,8 @@ void saveNow(){
 }
 void changed(){saveAt=millis()+1500;dirty=true;}
 void load(){
+  muted=DEFAULT_USER_MUTE; // session only, never restored from NVS
+  s.volumePopup=prefs.getBool("volpopup",true);
   s.bt=prefs.getBool("bt",true);s.reconnect=prefs.getBool("reconn",true);s.scanBoot=prefs.getBool("scanboot",true);
   s.chime=prefs.getBool("chime",true);s.reconnectChime=prefs.getBool("rechime",true);
   s.allDevices=prefs.getBool("all",true);s.demo=prefs.getBool("demo",true);s.mic=prefs.getBool("mic",MIC_ENABLED_DEFAULT);
@@ -605,7 +608,7 @@ void serviceVolume(uint32_t now){
   }
   if(volSession.expired(now)){volumeFallback("Capability/command timeout");return;}
   if(volSession.active==ssvolume::Waiting&&rcLinked&&rcCapsKnown&&!rcVolumeCap){volumeFallback("No volume notification capability");return;}
-  if(rcLinked&&permitted(rcPeer)&&rcCapsKnown&&rcVolumeCap&&volSession.wants(s.volume)){
+  if(rcLinked&&permitted(rcPeer)&&rcCapsKnown&&rcVolumeCap&&volSession.ready(s.volume,now)){
     volSession.request(s.volume,now);
     esp_err_t rc=esp_avrc_ct_send_set_absolute_volume_cmd(nextRcLabel(),volSession.sent);
     Serial.printf("[AVRCP] set volume %d%% wire=%d: %s\n",s.volume,volSession.sent,esp_err_to_name(rc));
@@ -812,7 +815,7 @@ void handleBt(const BtEvent& e){
     case RC_NOTIFY:
       if(sleeping||manualStop||!connected||!rcLinked||!permitted(rcPeer)||volSession.active!=ssvolume::Remote)break;
       Serial.printf("[AVRCP] peer volume notification wire=%d\n",e.a);
-      rcSubscribed=false;if(volSession.notify(e.a)){volumeFromPeer(e.a);publishVolume();}subscribeVolume();break;
+      rcSubscribed=false;if(volSession.acceptNotification(e.a,s.volume)){volumeFromPeer(e.a);publishVolume();}subscribeVolume();break;
     case SECURITY_REQUEST:Serial.printf("[BT %lu] security request type=%d peer=%s accepted=%d\n",(unsigned long)millis(),e.a,mac(e.addr).c_str(),e.b);break;
   }dirty=true;
 }
@@ -845,10 +848,10 @@ std::vector<Row> rows(){
       for(auto& d:devices)v.push_back({shortText(d.name,23),String(d.rssi)+" dB"});return v;}
     case Page::Audio:return {{"Microphone",s.mic?"On*":"Off"},{"Wideband override",onOff(s.wide)},{"Gain profile",MODE_NAMES[gainProfile]},{"Gain +2 dB",String(s.gain[gainProfile])+" dB"},{"Gain -2 dB",String(s.gain[gainProfile])+" dB"},{"Gain ceiling",String(s.ceiling)+" dB"},{"Listening volume",String(s.volume)+"%"},{"Notification level",String(s.notification)+"%"},{"Mute",onOff(muted)},{"Output ceiling","-12 dBFS"},{"Noise reduction","Off"},{"Audio test loop",onOff(audioTestEnabled.load())},{"Volume method",methodName()},{"Volume active",activeVolumeName()},{"Software curve",s.volumeCurve?"dB":"Linear"},{"Back",""}};
     case Page::Modes:return {{"Edit mode",MODE_NAMES[s.mode]},{"High pass",String(s.low[s.mode])+" Hz"},{"Low pass",String(s.high[s.mode])+" Hz"},{"Restore filter",""},{"Back",""}};
-    case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Back",""}};
+    case Page::Display:return {{"Brightness",String(s.brightness)+"%"},{"Rotate 180 deg",onOff(s.inverted)},{"Reverse buttons",onOff(s.reverse)},{"Demo display",onOff(s.demo)},{"Volume popup",onOff(s.volumePopup)},{"Back",""}};
     case Page::Power:return {{"Auto power off",onOff(s.autoOff)},{"Inactivity timeout",String(s.idleMinutes)+" min"},{"Warning countdown","10 sec"},{"Warning beeps",onOff(s.powerBeeps)},{"Reconnect on wake",onOff(s.wakeReconnect)},{"Power off now",""},{"Back",""}};
-    case Page::Diagnostics:return {{"BT status",btStatus},{"Saved bond",bondStatus},{"Last link event",lastLink},{"Connect attempt",String(attempts)},{"Connect time",String(lastLinkMs)+" ms"},{"Idle seconds",String((millis()-powerTimer.last)/1000)},{"Wake cause",String((int)esp_sleep_get_wakeup_cause())},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micReady?"Running":micRunning?"Warming":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micReady?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Limiter samples",String(limiterCount.load())},{"Volume method",methodName()},{"Volume active",activeVolumeName()},{"AVRCP status",rcReason},{"AVRCP capability",rcCapsKnown?(rcVolumeCap?"Yes":"No"):"Unknown"},{"Earbud volume",volSession.confirmed<0?String("Unknown"):String(ssvolume::fromWire(volSession.confirmed))+"%"},{"Volume pending",onOff(volSession.pending)},{"Settings rev",String(companionSettings.rev)},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
-    case Page::System:return {{"Firmware","0.1.7-H"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
+    case Page::Diagnostics:return {{"BT status",btStatus},{"Saved bond",bondStatus},{"Last link event",lastLink},{"Connect attempt",String(attempts)},{"Connect time",String(lastLinkMs)+" ms"},{"Idle seconds",String((millis()-powerTimer.last)/1000)},{"Wake cause",String((int)esp_sleep_get_wakeup_cause())},{"Audio test loop",onOff(audioTestEnabled.load())},{"BT last error",btError},{"Wi-Fi driver",wifiInitialized?"Initialized":"Error"},{"Wi-Fi radio",wifiOff?"OFF":"Unconfirmed"},{"Wi-Fi error",wifiError},{"Mic driver",micReady?"Running":micRunning?"Warming":(s.mic?"Error":"Disabled")},{"Mic error",String(micError.load())},{"PCM rate","44.1 kHz*"},{"Input dBFS",micReady?String(inputDb.load()):"--"},{"Input clips",String(clipCount.load())},{"Limiter samples",String(limiterCount.load())},{"Volume method",methodName()},{"Volume active",activeVolumeName()},{"AVRCP status",rcReason},{"AVRCP capability",rcCapsKnown?(rcVolumeCap?"Yes":"No"):"Unknown"},{"Earbud volume",volSession.confirmed<0?String("Unknown"):String(ssvolume::fromWire(volSession.confirmed))+"%"},{"Volume pending",volSession.pending?"On":volSession.queued?"Queued":"Off"},{"Settings rev",String(companionSettings.rev)},{"Audio underruns",String(underflows.load())},{"Audio overruns",String(overflows.load())},{"BT event drops",String(droppedEvents.load())},{"Free heap",String(ESP.getFreeHeap()/1024)+" KB"},{"Uptime",String(millis()/1000)+" s"},{"Back",""}};
+    case Page::System:return {{"Firmware","0.1.7-I"},{"Wi-Fi",wifiOff?"Init / OFF":"Error"},{"BLE","OFF (fixed)"},{"Restart",""},{"Factory reset",""},{"Back",""}};
     case Page::ConfirmReset:return {{"Cancel",""},{"Erase & reboot",""}};
     case Page::ConfirmForget:return {{"Cancel",""},{"Forget device",""}};
     case Page::ConfirmMic:return {{"Cancel",""},{s.mic?"Disable & reboot":"Enable & reboot",""}};
@@ -920,7 +923,7 @@ void activate(){
       case 4:back();break;}break;
     case Page::Display:switch(cursor){case 0:localSet("brightness_pct",s.brightness>=100?10:min(100,s.brightness+10));break;
       case 1:localSet("rotate_display",!s.inverted);break;case 2:localSet("reverse_buttons",!s.reverse);break;
-      case 3:localSet("demo_display",!s.demo);break;case 4:back();break;}break;
+      case 3:localSet("demo_display",!s.demo);break;case 4:localSet("volume_popup",!s.volumePopup);break;case 5:back();break;}break;
     case Page::Power:switch(cursor){case 0:localSet("auto_power_off",!s.autoOff);break;case 1:localSet("idle_minutes",s.idleMinutes%10+1);break;case 3:localSet("warning_beeps",!s.powerBeeps);break;case 4:localSet("reconnect_on_wake",!s.wakeReconnect);break;case 5:startPowerWarning();buttonsResetRequested=true;break;case 6:back();break;}break;
     case Page::Diagnostics:if(cursor==(int)rows().size()-1)back();break;
     case Page::System:if(cursor==3)restart();else if(cursor==4)go(Page::ConfirmReset);else if(cursor==5)back();break;
@@ -996,7 +999,7 @@ void renderHome(){
   }
   if(plotOK){
     plot.fillSprite(BG);
-    if(volumePopup.visible(millis())){
+    if(s.volumePopup&&volumePopup.visible(millis())){
       plot.fillRoundRect(29,0,182,57,6,PANEL);plot.drawRoundRect(29,0,182,57,6,WHITE);
       plot.setTextColor(WHITE,PANEL);plot.drawCentreString("VOLUME",120,3,2);plot.drawCentreString(volumeText(),120,20,4);
       for(int i=0;i<12;i++){bool on=i*100<12*s.volume;plot.fillRect(43+i*13,48,10,5,on?WHITE:DIM);}
@@ -1040,7 +1043,7 @@ void renderHome(){
   String fkey=footer+"|"+volumeText()+"|"+(notice?message:String());
   if(!homeValid||fkey!=lastFooter){lastFooter=fkey;
     if(plotOK){plot.fillSprite(notice?PANEL:BG);plot.drawFastHLine(0,1,240,PANEL);plot.setTextColor(WHITE,notice?PANEL:BG);
-      if(notice)plot.drawString(shortText(message,35),4,6,2);else{plot.setTextColor(DIM,BG);plot.drawString(footer,4,5,2);plot.setTextColor(WHITE,BG);plot.drawRightString(volumeText(),235,5,2);}pushBand(112,23);
+      if(notice){String msg=message;while(msg.length()&&plot.textWidth(msg,2)>175)msg.remove(msg.length()-1);plot.drawString(msg,4,6,2);plot.drawRightString(volumeText(),235,5,2);}else{plot.setTextColor(DIM,BG);plot.drawString(footer,4,5,2);plot.setTextColor(WHITE,BG);plot.drawRightString(volumeText(),235,5,2);}pushBand(112,23);
     }else{lcd.fillRect(0,112,240,23,BG);lineText(footer,4,117,DIM);rightText(volumeText(),235,117,WHITE);}
   }
   homeValid=true;
@@ -1128,7 +1131,7 @@ void processButtons(){
   if(menuHoldLock&&(g==Gesture::UpHold||g==Gesture::DownHold))return;
   if(g==Gesture::BothHold){if(page==Page::Home){volumePopup.cancel();go(Page::Settings);}else {if(scanning){manualStop=true;pendingConnect=false;esp_bt_gap_cancel_discovery();}go(Page::Home);}return;}
   if(page==Page::Home){
-    if(g==Gesture::UpTap||g==Gesture::DownTap){localSet("volume_pct",stepVolume(s.volume,g==Gesture::UpTap?5:-5));volumePopup.show(g==Gesture::UpTap,u,d,now);dirty=true;}
+    if(g==Gesture::UpTap||g==Gesture::DownTap){localSet("volume_pct",stepVolume(s.volume,g==Gesture::UpTap?5:-5));if(s.volumePopup)volumePopup.show(g==Gesture::UpTap,u,d,now);dirty=true;}
     else if(g==Gesture::UpHold||g==Gesture::DownHold){localSet("mode",wrapIndex(s.mode+(g==Gesture::UpHold?1:-1),MODE_COUNT));volumePopup.cancel();dirty=true;}
     else if(g==Gesture::BothTap){localSet("mute",!muted);}
     syncAudio();return;
@@ -1149,6 +1152,7 @@ sscontrol::Result applyCompanionSettings(uint32_t expected,const sscontrol::Edit
   if(sscontrol::equal(companionSettings.state,proposed))return rc;
   Settings before=s;bool oldMute=muted;
   sscontrol::materialize(proposed,s,muted);
+  if(!s.volumePopup)volumePopup.cancel();
   if(before.reconnect&&!s.reconnect){nextRetry=0;if(!connected&&!connecting){authorize(nullptr);setConnectable(false);}}
   if(before.brightness!=s.brightness)setBrightness();
   if(before.inverted!=s.inverted){setOrientation();homeValid=menuValid=false;}
@@ -1246,33 +1250,34 @@ void setup(){
   syncAudio();
   lineText("SUPERSCOPE",6,30,0x6E96,4);
 #ifdef SUPERSCOPE_RECORD_LAB
-  lineText("REC LAB G",6,65,DIM);
+  lineText("REC LAB I",6,65,DIM);
 #elif defined(SUPERSCOPE_SPECTRUM_LAB)
-  lineText("FFT LAB G",6,65,DIM);
+  lineText("FFT LAB I",6,65,DIM);
 #elif defined(SUPERSCOPE_MIC_LAB)
-  lineText("MIC LAB G",6,65,DIM);
+  lineText("MIC LAB I",6,65,DIM);
 #else
-  lineText("DEV G AUDIO TEST",6,65,DIM);
+  lineText("DEV I AUDIO TEST",6,65,DIM);
 #endif
   lineText("Wi-Fi OFF | ECG none",6,85,DIM);
   initWifiOff();
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   #ifdef SUPERSCOPE_RECORD_LAB
-  Serial.println("[REC-LAB] Checkpoint H; USB 2000000 baud, REC START / REC STOP; no SPP or patient use");
+  Serial.println("[REC-LAB] Checkpoint I; USB 2000000 baud, REC START / REC STOP; no SPP or patient use");
   #elif defined(SUPERSCOPE_MIC_LAB)
-  Serial.println("[MIC-LAB] Checkpoint H; local mic enable only; no SPP/recording; bench use");
+  Serial.println("[MIC-LAB] Checkpoint I; local mic enable only; no SPP/recording; bench use");
 #endif
   if(s.mic){if(!micPinsOk||!audioBuf||!startMic())toast("Mic init failed");}
-  Serial.printf("Boot: dev-G WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
+  Serial.printf("Boot: dev-I WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
   Serial.printf("[AUDIO] manualGain=%d dB volume=%d%% notification=%d%% ceiling=%d dB\n",s.gain[s.mode],s.volume,s.notification,s.ceiling);
   Serial.printf("[AVRCP] preference=%s softwareCurve=%s\n",methodName(),s.volumeCurve?"dB":"Linear");
+  Serial.printf("[UI] user mute=%d volume popup=%d; startup buttons guarded until release\n",muted,s.volumePopup);
   Serial.printf("[POWER] autoOff=%d inactivity=%d min beeps=%d wakeReconnect=%d\n",s.autoOff,s.idleMinutes,s.powerBeeps,s.wakeReconnect);
   companionSettings.observe(sscontrol::capture(s,muted,audioTestEnabled.load()));
   #ifdef SUPERSCOPE_COMPANION_LAB
   initCompanionLab();
 #endif
-  powerTimer.activity(millis());wakeGuard=wokeFromSleep;wakeReleaseAt=millis();dirty=true;
+  powerTimer.activity(millis());wakeGuard=true;wakeReleaseAt=millis();dirty=true;
 }
 void loop(){
   processButtons();serviceBT();uint32_t now=millis();servicePower(now);
