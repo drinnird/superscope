@@ -1,12 +1,15 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 namespace Superscope.Flasher;
+internal sealed class EsptoolExitException(int code) : InvalidOperationException($"esptool failed (exit {code}). See log.") {}
 internal static class FlashTool
 {
+    internal static readonly int[] Speeds=[2000000,1500000,921600,460800,230400,115200];
+    internal static IEnumerable<int> FallbackSpeeds(int requested)=>Speeds.Where(x=>x<=requested);
     internal static string[] Prefix(string port, int baud, string after)
     {
         FirmwarePackage.Require(Regex.IsMatch(port, @"\ACOM[1-9][0-9]{0,4}\z",RegexOptions.IgnoreCase), "Invalid COM port.");
-        FirmwarePackage.Require(baud is 115200 or 460800, "Unsupported baud rate.");
+        FirmwarePackage.Require(Speeds.Contains(baud), "Unsupported baud rate.");
         return ["--chip","esp32","--port",port,"--baud",baud.ToString(System.Globalization.CultureInfo.InvariantCulture),"--before","default_reset","--after",after];
     }
     internal static string[] EraseArgs(string port)=>Prefix(port,115200,"no_reset").Concat(["erase_flash"]).ToArray();
@@ -17,10 +20,10 @@ internal static class FlashTool
         FirmwarePackage.Require(data.Length==FlashBytes,"Erase verification failed: expected exactly 4 MB of readback.");
         for(int i=0;i<data.Length;i++)if(data[i]!=0xff)throw new InvalidDataException($"Erase verification failed: byte at 0x{i:X6} is 0x{data[i]:X2}, not 0xFF. Do not assume flash is blank.");
     }
-    internal static string[] WriteArgs(string port,int baud,FirmwarePackage package,string directory,bool preserve=false)
+    internal static string[] WriteArgs(string port,int baud,FirmwarePackage package,string directory,bool programOnly=false)
     {
-        return Prefix(port,baud,"hard_reset").Concat(["write_flash","--flash_mode","dio","--flash_freq","40m","--flash_size","4MB"])
-            .Concat(package.Parts.Where(p=>!preserve||p.Name is "boot_app0.bin" or "firmware.bin").SelectMany(p => new[]{ $"0x{p.Offset:x}",Path.Combine(directory,p.Name)})).ToArray();
+        return Prefix(port,baud,"hard_reset").Concat(["write_flash","--compress","--flash_mode","dio","--flash_freq","40m","--flash_size","4MB"])
+            .Concat(package.Parts.Where(p=>!programOnly||p.Name=="firmware.bin").SelectMany(p => new[]{ $"0x{p.Offset:x}",Path.Combine(directory,p.Name)})).ToArray();
     }
     internal static string CheckDevice(string output)
     {
@@ -52,7 +55,7 @@ internal static class FlashTool
         process.BeginOutputReadLine();process.BeginErrorReadLine();using var cts=new CancellationTokenSource(timeout);
         try{await process.WaitForExitAsync(cts.Token);process.WaitForExit();}
         catch(OperationCanceledException){try{process.Kill(entireProcessTree:true);}catch(InvalidOperationException){} await process.WaitForExitAsync();throw new TimeoutException("esptool timed out. If writing began, flash may be incomplete; keep the device isolated and retry only after checking the log.");}
-        if(process.ExitCode!=0)throw new InvalidOperationException($"esptool failed (exit {process.ExitCode}). See log.");
+        if(process.ExitCode!=0)throw new EsptoolExitException(process.ExitCode);
         lock(gate)return output.ToString();
     }
 }

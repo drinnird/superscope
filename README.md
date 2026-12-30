@@ -1,4 +1,4 @@
-# Superscope v0.1.1 / Windows flasher v1.1 — ESP32 acoustic stethoscope prototype
+# Superscope v0.1.2 / Windows flasher v1.2 — ESP32 acoustic stethoscope prototype
 
 ## Build without installing development software
 
@@ -27,3 +27,7 @@ Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Fla
 ## Limitations
 
 Source integration only; actual ESP32 and .NET Windows builds must run in Actions. No board or clinical testing has been performed. All simulated readings are demo data. With the microphone disabled, Bluetooth receives silence except the quiet connection or manually requested test chime. Wi-Fi provisioning code remains in the Windows app, inactive until compatible firmware exists. Releases are build artifacts, not medically validated firmware. Do not use for patient care.
+
+## v0.1.2 update
+
+Includes the Bluetooth HAL startup hotfix and flasher v1.2. Existing layout retained. Program Flash writes only the application after checking the installed bootloader and partition table; Full Flash writes all four images. Default 2,000,000 baud with descending retries on esptool exit errors after confirming the same device. Explicit erase remains separate. No local build tools required; both builds must pass CI before publishing.

@@ -590,7 +590,7 @@ void setup(){
   if(s.bt){if(!initBT()){if(btError=="None")btError="Unknown init error";toast(btError);}}
   else btStatus="Off";
   if(s.mic){if(!audioBuf||!startMic())toast("Mic init failed");}
-  Serial.printf("Boot: v0.1.1-btfix WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
+  Serial.printf("Boot: v0.1.2 WiFi initialized=%d off=%d; BT=%d; PDM=%d; demo=%d; heap=%u\n",wifiInitialized,wifiOff,s.bt,s.mic,s.demo,(unsigned)ESP.getFreeHeap());
   dirty=true;
 }
 void loop(){

@@ -32,7 +32,8 @@ internal sealed class MainForm : Form
     private readonly Button wifi = new(){Text="Configure Wi-Fi (future)...",AutoSize=true};
     private readonly Button eraseAndFlash = new(){Text="Erase & Flash...",AutoSize=true};
     private readonly Button erase = new(){Text="Erase entire flash...",AutoSize=true};
-    private readonly Button flash = new(){Text="Flash ESP32",AutoSize=true,BackColor=Color.FromArgb(19,103,94),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(12,5,12,5)};
+    private readonly Button flash = new(){Text="Full Flash",AutoSize=true,BackColor=Color.FromArgb(19,103,94),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(12,5,12,5)};
+    private readonly Button programFlash = new(){Text="Program Flash",AutoSize=true,BackColor=Color.FromArgb(19,103,94),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(12,5,12,5)};
     private readonly Button monitor = new(){Text="Open serial monitor",AutoSize=true};
     private readonly Button save = new(){Text="Save log...",AutoSize=true};
     private readonly Button browser = new(){Text="GitHub releases",AutoSize=true};
@@ -50,7 +51,7 @@ internal sealed class MainForm : Form
     private SerialPort? serial;
     public MainForm()
     {
-        Text="Superscope ESP32 Firmware Flasher v1.1 | Menu-test firmware"; ClientSize=new Size(920,760); MinimumSize=new Size(790,680); StartPosition=FormStartPosition.CenterScreen;
+        Text="Superscope ESP32 Firmware Flasher v1.2 | Menu-test firmware"; ClientSize=new Size(920,760); MinimumSize=new Size(790,680); StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Segoe UI",10); BackColor=Color.FromArgb(244,247,248); ForeColor=Color.FromArgb(27,43,49);
         // Give every control row its preferred height; only the serial console
         // receives the remaining client area. Avoid nested Fill-docked GroupBoxes,
@@ -73,7 +74,7 @@ internal sealed class MainForm : Form
         layout.Controls.Add(firmware,0,4);
         layout.Controls.Add(new Label{Text="USB Operations",AutoSize=true,Font=new Font("Segoe UI",10,FontStyle.Bold),Margin=new Padding(0,5,0,0)},0,5);
         layout.Controls.Add(Row(new Label{Text="COM port",AutoSize=true,Padding=new Padding(0,6,0,0)},ports,refresh,new Label{Text="Flash baud",AutoSize=true,Padding=new Padding(12,6,0,0)},baud),0,6);
-        layout.Controls.Add(Row(flash,preserve),0,7);
+        layout.Controls.Add(Row(flash,programFlash,preserve),0,7);
         layout.Controls.Add(Row(erase,eraseAndFlash,monitor),0,8);
         layout.Controls.Add(Row(new Label{Text="Networking",AutoSize=true,Font=new Font("Segoe UI",10,FontStyle.Bold),Padding=new Padding(0,6,6,0)},wifi,browser),0,9);
         progress.Margin=new Padding(0,3,0,3);
@@ -85,7 +86,7 @@ internal sealed class MainForm : Form
         consoleHeader.Controls.Add(save,1,0);consoleHeader.Controls.Add(clear,2,0);
         log.MinimumSize=new Size(0,120);log.Margin=new Padding(0,2,0,2);
         layout.Controls.Add(consoleHeader,0,11);layout.Controls.Add(log,0,12);layout.Controls.Add(status,0,13);Controls.Add(layout);
-        baud.Items.AddRange([115200,460800]);baud.SelectedIndex=0;
+        baud.Items.AddRange(FlashTool.Speeds.Cast<object>().ToArray());baud.SelectedIndex=0;
         refresh.Click+=(_,_)=>RefreshPorts(); ports.SelectedIndexChanged+=(_,_)=>UpdateUi(); releases.SelectedIndexChanged+=(_,_)=>{package=null;firmware.Text="No verified firmware loaded. Select Download.";UpdateUi();};
         list.Click+=async(_,_)=>await Work(async()=>{releases.Items.Clear();using var c=new CancellationTokenSource(TimeSpan.FromMinutes(2));var items=await ReleaseClient.List(c.Token);releases.Items.AddRange(items.Cast<object>().ToArray());if(items.Length>0)releases.SelectedIndex=0;Append($"Found {items.Length} public Superscope firmware build(s).");if(items.Length==0)Append("Push firmware with the public-release workflow first, or open an existing local ZIP.");});
         download.Click+=async(_,_)=>{
@@ -94,10 +95,10 @@ internal sealed class MainForm : Form
             }
         };
         local.Click+=async(_,_)=>{using var dialog=new OpenFileDialog{Filter="Superscope ZIP (*.zip)|*.zip",CheckFileExists=true};if(dialog.ShowDialog(this)==DialogResult.OK)await OpenLocal(dialog.FileName);};
-        erase.Click+=async(_,_)=>await EraseFlash(false);eraseAndFlash.Click+=async(_,_)=>await EraseFlash(true);wifi.Click+=async(_,_)=>await ConfigureWifi(); flash.Click+=async(_,_)=>await Flash(); monitor.Click+=(_,_)=>ToggleMonitor(); save.Click+=(_,_)=>SaveLog(); clear.Click+=(_,_)=>ClearLog(); browser.Click+=(_,_)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/drinnird/superscope/releases/"){UseShellExecute=true});Append("Opening https://github.com/drinnird/superscope/releases/. ");}catch(Exception ex){Append(ex.Message);}};
+        erase.Click+=async(_,_)=>await EraseFlash(false);eraseAndFlash.Click+=async(_,_)=>await EraseFlash(true);wifi.Click+=async(_,_)=>await ConfigureWifi(); flash.Click+=async(_,_)=>await Flash(false); programFlash.Click+=async(_,_)=>await Flash(true); monitor.Click+=(_,_)=>ToggleMonitor(); save.Click+=(_,_)=>SaveLog(); clear.Click+=(_,_)=>ClearLog(); browser.Click+=(_,_)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/drinnird/superscope/releases/"){UseShellExecute=true});Append("Opening https://github.com/drinnird/superscope/releases/. ");}catch(Exception ex){Append(ex.Message);}};
         serialTimer.Tick+=(_,_)=>ReadSerial(); portsTimer.Tick+=(_,_)=>{if(!busy&&serial==null)RefreshPorts(false);};portsTimer.Start(); FormClosing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show(this,"An operation is in progress. Do not disconnect the device.");}else {portsTimer.Stop();CloseMonitor();}};
         Shown+=async (_,_)=>{await Work(async()=>{using var c=new CancellationTokenSource(TimeSpan.FromMinutes(2));var items=await ReleaseClient.List(c.Token);releases.Items.Clear();releases.Items.AddRange(items.Cast<object>().ToArray());if(items.Length>0){releases.SelectedIndex=0;var p=await ReleaseClient.Download(items[0],c.Token);package=p;firmware.Text=$"{p.Label} | commit {p.Commit[..12]} | 4 verified images";Append(firmware.Text);}else Append("No Superscope releases yet. Run the GitHub Actions workflow.");});};
-        RefreshPorts();UpdateUi();if(!File.Exists(toolPath))Append("Bundled tools/esptool.exe is missing. Extract the complete flasher release ZIP again.");Append("Wi-Fi provisioning is retained for a future compatible firmware; disabled in this version.");Append("Select the isolated board's COM port. Flash ESP32 resets the board to identify it, then asks before writing. Close other serial monitors first.");
+        RefreshPorts();UpdateUi();if(!File.Exists(toolPath))Append("Bundled tools/esptool.exe is missing. Extract the complete flasher release ZIP again.");Append("Wi-Fi provisioning is retained for a future compatible firmware; disabled in this version.");Append("Select the isolated board's COM port. Full Flash or Program Flash resets the board to identify it, then asks before writing. Close other serial monitors first.");
     }
     private static FlowLayoutPanel Row(params Control[] controls)
     {
@@ -125,7 +126,7 @@ internal sealed class MainForm : Form
     {
         bool idle=!busy&&serial==null; ports.Enabled=baud.Enabled=refresh.Enabled=list.Enabled=local.Enabled=releases.Enabled=idle;
         erase.Enabled=!busy&&ports.SelectedItem!=null&&File.Exists(toolPath);eraseAndFlash.Enabled=erase.Enabled&&package!=null;preserve.Enabled=idle;wifi.Enabled=false;download.Enabled=idle&&releases.SelectedItem!=null;flash.Enabled=!busy&&package!=null&&ports.SelectedItem!=null&&File.Exists(toolPath);
-        monitor.Enabled=!busy&&(serial!=null||ports.SelectedItem!=null);save.Enabled=clear.Enabled=!busy;progress.Style=busy?ProgressBarStyle.Marquee:ProgressBarStyle.Blocks;
+        programFlash.Enabled=flash.Enabled; monitor.Enabled=!busy&&(serial!=null||ports.SelectedItem!=null);save.Enabled=clear.Enabled=!busy;progress.Style=busy?ProgressBarStyle.Marquee:ProgressBarStyle.Blocks;
     }
     private async Task Work(Func<Task> operation)
     {
@@ -182,10 +183,10 @@ internal sealed class MainForm : Form
         await WaitForPort(port);
         preserve.Checked=false;
     }
-    private async Task Flash()
+    private async Task Flash(bool programOnly)
     {
         if(package==null||!File.Exists(toolPath)||ports.SelectedItem is not string port)return;
-        var p=package;var exe=Path.GetFullPath(toolPath);int speed=(int)baud.SelectedItem!;bool keep=preserve.Checked;
+        var p=package;var exe=Path.GetFullPath(toolPath);int speed=(int)baud.SelectedItem!;bool keep=programOnly||preserve.Checked;
         if(serial!=null){Append("[USB] Closing serial monitor.");CloseMonitor();}
         await Work(async()=>{
             await WaitForPort(port);
@@ -204,14 +205,34 @@ internal sealed class MainForm : Form
                     }
                     Append("Preserve preflight passed: bootloader and partition table match exactly.");
                 }
-                string effect=keep?"Only application and OTA selection will be written. Data partitions will not be erased. Firmware must support the existing data schema.":"All four firmware regions will be written. Existing user data may become inaccessible if the layout changes. This is NOT a factory reset; no full-chip erase.";
+                string effect=programOnly?"Only application firmware will be written at 0x10000. Data partitions and OTA selection will not be erased. Firmware must support the existing data schema.":keep?"All four firmware regions will be written after confirming the existing bootloader and partition table match. NVS will not be erased.":"All four firmware regions will be written. Existing user data may become inaccessible if the layout changes. This is NOT a factory reset; no full-chip erase.";
                 if(MessageBox.Show(this,$"Flash the {p.Label} to {port} ({mac})?\n\n{effect}\n\nOnly continue if disconnected from patient-contact wiring. Do not unplug or swap boards.","Confirm firmware write",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){Append("Write cancelled; board may still be in bootloader mode.");return;}
                 await VerifyIdentity(exe,port,mac);
-                int count=keep?2:4;Append($"Writing {count} validated flash regions. Do not disconnect.");
-                string result=await FlashTool.Run(exe,FlashTool.WriteArgs(port,speed,p,directory,keep),TimeSpan.FromMinutes(8),Append);FlashTool.CheckWrite(result,mac,count);Append($"SUCCESS: {count} region hashes verified. Boot not yet confirmed.");
+                int count=programOnly?1:4;Append($"Writing {count} validated flash regions. Do not disconnect.");
+                await WriteWithFallback(exe,port,mac,speed,p,directory,programOnly);Append($"SUCCESS: {count} region hashes verified. Boot not yet confirmed.");
             }
             finally{try{if(Directory.Exists(directory))Directory.Delete(directory,true);}catch(IOException e){Append("Temporary file cleanup: "+e.Message);}catch(UnauthorizedAccessException e){Append("Temporary file cleanup: "+e.Message);}}
         });UpdateUi();
+    }
+    private async Task WriteWithFallback(string exe,string port,string mac,int requested,FirmwarePackage p,string directory,bool programOnly)
+    {
+        var speeds=FlashTool.FallbackSpeeds(requested).ToArray();
+        for(int i=0;i<speeds.Length;i++){
+            int speed=speeds[i];
+            Append($"[FLASH] Attempt at {speed} baud, compressed transfer.");
+            string result;
+            try{result=await FlashTool.Run(exe,FlashTool.WriteArgs(port,speed,p,directory,programOnly),TimeSpan.FromMinutes(8),Append);}
+            catch(EsptoolExitException e) when(i+1<speeds.Length){
+                Append($"[FLASH] {e.Message} Rechecking same device before retry at {speeds[i+1]} baud. Flash may be incomplete; do not disconnect.");
+                await VerifyIdentity(exe,port,mac);
+                continue;
+            }
+            // Do not retry uncertain identity or verification failures automatically.
+            FlashTool.CheckWrite(result,mac,programOnly?1:4);
+            baud.SelectedItem=speed;
+            return;
+        }
+        throw new IOException("No supported flash baud rate succeeded.");
     }
     private async Task EraseFlash(bool install)
     {
@@ -231,8 +252,7 @@ internal sealed class MainForm : Form
                 await VerifiedErase(exe,port,mac,directory);
                 if(install){
                     await VerifyIdentity(exe,port,mac);
-                    string written=await FlashTool.Run(exe,FlashTool.WriteArgs(port,speed,p!,directory,false),TimeSpan.FromMinutes(8),Append);
-                    FlashTool.CheckWrite(written,mac,4);
+                    await WriteWithFallback(exe,port,mac,speed,p!,directory,false);
                     Append("SUCCESS: full erase verified; all four installed image hashes verified. Boot not yet confirmed.");
                 }else Append("SUCCESS: full-chip erase verified. Board is ready for firmware installation; no firmware is installed.");
             }finally{try{if(Directory.Exists(directory))Directory.Delete(directory,true);}catch(IOException e){Append("Temporary file cleanup: "+e.Message);}catch(UnauthorizedAccessException e){Append("Temporary file cleanup: "+e.Message);}}
