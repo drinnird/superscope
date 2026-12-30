@@ -1,10 +1,11 @@
-v0.2.8 host execution: sh test.sh, exit 0. Portable wizard stage tests added. No actual target build, Windows build, Bluetooth hardware, MEMS, or clinical validation. Previous results preserved in v0.2.7 source archive.
+v0.2.10 host execution: bash test.sh, exit 0. No actual target build, Windows build, Bluetooth hardware or MEMS verification in this release session.
 PASS: audio loop wraparound, gain response, startup ramp and peak limit
 PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds
 PASS: inactivity timeout, reset/cancel, countdown, rollover, retry delays, six-beep envelope and mixed limiter
 PASS: independent volume ramp, zero and max, notification scale, reference melody volume ratio
 PASS: saved catalog, targeted erase, bounded capacity, retry and terminal-event policy
 PASS: wizard progress, selected-peer matching, cancellation and terminal classification
+PASS: SDP Audio Sink UUID decoding, SSP confirmation guards and Back row indexing
 Native volume policy tests passed (including coalescing, queued edit protection and zero)
 Settings backend: all tests passed (43 fields)
 PASS: unchanged settings skipped, one-key volume save, original key/type mapping, failed-write retry and array edits
@@ -43,6 +44,6 @@ PASS: mock native SPP adapter lifecycle, denied open, approved framed request, t
 PASS: recording session, queue overflow/sample gap, exact cap, capture fault, stop, abandon, PCM and CRC; queue 4280 bytes
 PASS: C++ to Python wire/CRC interoperability, WAV byte accuracy, known gaps, missing frames, malformed data, missing END and complete recording
 PASS: schema descriptors match all 43 C++ entries
-/tmp/tmpi7l_ewap/dist/Superscope-Firmware-ESP32.zip
+/tmp/tmpf3o6abct/dist/Superscope-Firmware-ESP32.zip
 PASS: synthetic bench package manifest/hashes and invalid partition rejection (no actual firmware)
 WAV replay + synthetic annotation scoring: {'eligible_windows': 5, 'accepted_windows': 5, 'coverage': 1.0, 'mae': 2.842170943040401e-15, 'bias': 2.842170943040401e-15}

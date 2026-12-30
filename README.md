@@ -1,4 +1,4 @@
-> **Current source v0.2.8:** [Release notes](RELEASE-v0.2.8.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Guided Bluetooth pairing/connection wizard; v0.2.7 bond catalog and v0.2.6 DSP/display retained.
+> **Current source v0.2.10:** [Release notes](RELEASE-v0.2.10.md), [Bluetooth interoperability bench plan](BT-COMPAT-BENCH.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Back rows restored; default Bluetooth connection path preserved.
 
 # Superscope v0.2.4 - fixed-scale pulmonary visualization
 
@@ -10,7 +10,7 @@ Current instructions: [RELEASE-v0.2.0.md](RELEASE-v0.2.0.md). Standard firmware 
 
 # Superscope v0.1.9 — efficiency and architecture audit
 
-Current instructions: [RELEASE-v0.1.9.md](RELEASE-v0.1.9.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+Current instructions: [RELEASE-v0.2.10.md](RELEASE-v0.2.10.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and existing Windows flasher v1.2 compatibility are mandatory; release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
 
 ## Historical documentation
 
@@ -42,7 +42,7 @@ Connect original LilyGO T-Display ESP32 (not S3), select the COM port, click Pro
 
 - Settings > Audio > Volume method: Auto (default), Native, Software. Auto/Native attempt AVRCP volume after the selected A2DP peer advertises volume-change notification support. Software mode never sends absolute-volume commands. Native preference falls back on unsupported devices rather than disabling listening.
 - A2DP startup stays silent while checking native capability and awaiting the first accepted volume response. A 3-second capability wait / 1.5-second command timeout falls back to software; late responses are ignored until a fresh connection. On native success, user-volume PCM attenuation is removed; the fixed -12 dBFS limiter remains. Downward pending native changes gate audio until confirmed. Software fallback may retain the earbuds’ previous internal level. Selecting Software takes effect immediately; to retry native from Software/fallback, reconnect the earbuds.
-- Volume buttons still adjust 0–100% in 5% steps. Native maps to 0–127; requested and confirmed values remain separate to allow coarse earbud steps. Earbud-originated changed notifications update the setting without an echo command. Native notifications depend on peer compatibility. Same saved peer restores its volume; a new peer starts at no more than 20%. Only the currently saved peer is remembered.
+- Volume buttons still adjust 0–100% in 5% steps. Native maps to 0–127; requested and confirmed values remain separate to allow coarse earbud steps. Earbud-originated changed notifications update the setting without an echo command. Native notifications depend on peer compatibility. Same saved peer restores its volume; a new peer starts at no more than 20%. The last successful peer remains the preferred reconnect target; the saved-device catalog retains up to ten devices.
 - Software curve: Linear (default, existing behavior) or dB (-40 dB range). Both use a smooth digital ramp. Zero listening volume and master mute silence all output, including alerts; visual shutdown countdown still works. Native earbud hardware volume affects all audio, including notification loudness; the digital notification level remains separate.
 - Diagnostics: preferred/active method, capability, status, confirmed earbud volume, pending command. Serial `[AVRCP]` logs show capabilities, commands, replies, changes and fallback. The home footer has BT/SW markers. No change to gain, filters, power timeout, Wi-Fi or Android deferral.
 - Two persistent settings extend the shared backend to 41 fields. See AVRCP-TEST.md. No SPP or Android application has been implemented in this release.

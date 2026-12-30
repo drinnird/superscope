@@ -1,0 +1,22 @@
+# Superscope v0.2.10 - Bluetooth interoperability diagnostics
+
+Baseline: v0.2.9. Owner logs verify successful A2DP streaming and native AVRCP volume with Space Travel 2 and OHR503. Ray-Ban Meta repeatedly authenticates and bonds but terminates ACL before A2DP connects. This release investigates the difference; it does not claim a Meta fix.
+
+## Changes
+- Restore explicit Back rows throughout Bluetooth, including confirmation and progress screens. Hold DOWN still works. Discovery Back stays at a fixed index while new devices arrive. No change to normal audio processing.
+- Log local Class of Device after profile initialization, remote inquiry CoD, actual selected-peer bond presence (distinct from preferred saved peer), selected-peer security/AVRCP configuration, successful authentication count and whether A2DP was ever established. Log auth-to-ACL-down interval using main-loop event timestamps. Report SSP key notification/request types without logging the passkey.
+- Bluetooth settings > Compatibility: one-shot SDP next selection (OFF at boot), AVRCP controller (ON by default), SSP comparison (OFF by default). The last two are local persistent diagnostic options; changing either restarts and pauses automatic reconnect. Neither modifies the companion schema. SPP lab disables these options.
+- SDP uses native GAP service enumeration with no pairing authorization and no automatic A2DP connection; up to 12 UUIDs copied into existing bounded event queue; Audio Sink UUID detection covers 16/32-bit and Bluetooth-base 128-bit forms. Missing UUID is not proof of missing support, especially on failed/partial query. A 20-second UI timeout blocks further connection/scan/forget until matching result or reboot; SDK provides no documented SDP cancel API. Back only leaves the screen, it cannot cancel the SDK query. After result, a normal connection can be selected separately; a 1s settle interval is not proof of ACL teardown. Reboot between controlled trials for a clean session.
+- Optional SSP DisplayYesNo: request is bound to authorized active target; explicit LCD accept/reject, timeout (15s), cancel on Back/disconnect/shutdown, fail closed on queue loss. Does not implement keyboard passkey entry or legacy PIN UI. Legacy PIN is rejected in comparison mode; existing zero-PIN behavior retained in default mode. Passkey-entry requests rejected rather than ignored. Never print numeric comparison/passkey secrets to serial. Remote device may choose Just Works, may not request comparison, and may have no display; use default mode if codes cannot be verified.
+- Optional AVRCP-controller isolation skips controller callback/init before A2DP; existing software volume fallback, initial volume capped at 20% even for same peer. Does not prove removal of all internal stack AVRCP behavior or SDP advertisement; not an AVRCP Target implementation. Keep physical earbud volume low.
+
+## References reviewed
+- ESP-IDF 4.4.7 A2DP source: https://github.com/espressif/esp-idf/blob/v4.4.7/examples/bluetooth/bluedroid/classic_bt/a2dp_source/main/main.c
+- Pinned GAP API: https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/bluetooth/esp_gap_bt.html
+- Pinned AVRCP API: https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/bluetooth/esp_avrc.html
+- BlueZ Agent API: https://bluez.readthedocs.io/en/latest/agent-api/ (explicit user consent, capability roles and cancellation)
+- BTstack A2DP source demo: https://github.com/bluekitchen/btstack/blob/master/example/a2dp_source_demo.c (separate service registration and CoD; no upstream code imported)
+- ESP32-A2DP source documentation: https://github.com/pschatzmann/ESP32-A2DP/wiki/A2DP-Source (native-style PCM source callback and SBC; no additional dependency)
+
+## Verification and rollout
+Full host test script passed including new portable UUID, comparison guard and Back index tests. These do not exercise the new target callback integration, renderer, or the ESP32 Bluetooth stack. PlatformIO is not installed in the authoring environment. Existing GitHub Actions must compile/package the actual target before flashing. Windows flasher v1.2 unchanged, workflow metadata only, no erase required. No Wi-Fi activation/BLE, Android, microphone, mechanical or DSP changes. Preserve v0.2.9 ZIP for rollback. See BT-COMPAT-BENCH.md for step-by-step controlled testing. Research prototype, not for clinical use.
