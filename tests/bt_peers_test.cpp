@@ -1,0 +1,30 @@
+#include "bt_peers.h"
+#include <cassert>
+#include <cstdio>
+using namespace ssbt;
+int main(){
+  Catalog c;uint8_t a[6]={1},b[6]={2},z[6]={};
+  assert(c.valid()&&!c.canAdd(z));
+  assert(c.upsert(a,"Original")&&c.upsert(b,"Second"));
+  assert(c.upsert(a,"Renamed")&&c.count==2&&c.find(a)==0);
+  assert(strcmp(c.peers[0].name,"Renamed")==0);
+  Catalog persisted;memcpy(&persisted,&c,sizeof(c));assert(persisted.valid()&&persisted.find(b)==1);
+  assert(persisted.erase(a)&&persisted.count==1&&persisted.find(b)==0&&!persisted.erase(a));
+  for(unsigned i=3;i<=11;++i){uint8_t x[6]={uint8_t(i)};assert(persisted.upsert(x,"name"));}
+  assert(persisted.count==MaxPeers&&persisted.valid()&&!persisted.upsert(a,"No eviction"));
+  assert(persisted.upsert(b,"Still update"));
+  persisted.count=255;assert(!persisted.valid());
+  Catalog invalid=c;memset(invalid.peers[0].name,'X',64);assert(!invalid.valid());
+  invalid=c;invalid.peers[1]=invalid.peers[0];assert(!invalid.valid());
+  assert(retryAllowed(false,false,false,true,true,true,1,3));
+  assert(!retryAllowed(true,false,false,true,true,true,1,3));
+  assert(!retryAllowed(false,true,false,true,true,true,1,3));
+  assert(!retryAllowed(false,false,false,true,true,false,1,3));
+  assert(!retryAllowed(false,false,false,true,true,true,3,3));
+  assert(!retryAllowed(false,false,true,true,true,true,1,0));
+  assert(!retryAllowed(false,false,false,false,true,true,1,0));
+  assert(!retryAllowed(false,false,false,true,false,true,1,0));
+  assert(retryAllowed(false,false,false,true,true,true,100,0));
+  assert(terminalForTarget(a,a,true)&&!terminalForTarget(a,b,true)&&!terminalForTarget(a,a,false));
+  puts("PASS: saved catalog, targeted erase, bounded capacity, retry and terminal-event policy");
+}
