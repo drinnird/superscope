@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for t in logic native_volume settings_backend settings_store standard_pipeline companion_frame companion_command companion_endpoint companion_session companion_link companion_usb_lab companion_pair_gate mic_pipeline record_stream mic_power live_spectrum live_visual acoustic_analysis; do
+for t in logic bt_peers bt_wizard native_volume settings_backend settings_store standard_pipeline companion_frame companion_command companion_endpoint companion_session companion_link companion_usb_lab companion_pair_gate mic_pipeline record_stream mic_power live_spectrum live_visual acoustic_analysis; do
   g++ -std=c++17 -Wall -Wextra -Werror -Iinclude "tests/${t}_test.cpp" -o "$work/$t"
   "$work/$t"
 done

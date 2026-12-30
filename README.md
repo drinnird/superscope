@@ -1,4 +1,4 @@
-> **Current release v0.2.6:** [Release notes](RELEASE-v0.2.6.md) and [physical MEMS bench checklist](MEMS-BENCH.md). High-contrast persistent MUTED footer badge; v0.2.5 visualization and diagnostics retained. Schema 5 (43 settings), automatic releases and existing flasher unchanged. Earlier instructions are historical if conflicting.
+> **Current source v0.2.8:** [Release notes](RELEASE-v0.2.8.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Guided Bluetooth pairing/connection wizard; v0.2.7 bond catalog and v0.2.6 DSP/display retained.
 
 # Superscope v0.2.4 - fixed-scale pulmonary visualization
 
