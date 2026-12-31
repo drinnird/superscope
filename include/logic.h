@@ -120,7 +120,23 @@ struct IdlePower {
   bool expired(uint32_t now)const{return warning&&now-warningAt>=10000u;}
   unsigned seconds(uint32_t now)const{return !warning||expired(now)?0:(10000u-(now-warningAt)+999u)/1000u;}
 };
-inline unsigned retryDelayMs(unsigned failures){return failures<=1?1000:failures==2?2000:failures<=5?5000:10000;}
+inline unsigned retryDelayMs(unsigned failures){return failures<=1?500:failures==2?1000:failures<=5?5000:10000;}
+// Wait for continuous stream + volume readiness before requesting a one-shot
+// connection chime. Unsigned elapsed time remains valid across millis rollover.
+struct ConnectionChimeDelay {
+  static constexpr uint32_t settleMs=850;
+  bool pending=false,settling=false;
+  uint32_t readyAt=0;
+  void arm(){pending=true;settling=false;}
+  void cancel(){pending=false;settling=false;}
+  bool poll(uint32_t now,bool ready){
+    if(!pending)return false;
+    if(!ready){settling=false;return false;}
+    if(!settling){readyAt=now;settling=true;return false;}
+    if(now-readyAt<settleMs)return false;
+    cancel();return true;
+  }
+};
 // Six soft 880 Hz beeps at 0,250,500,1500,1750,2000 ms. No hard edges.
 inline int16_t warningNote(unsigned frame,unsigned fs){
   if(!fs)return 0;

@@ -1,4 +1,4 @@
-> **Current source v0.2.14:** [Release notes](RELEASE-v0.2.14.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Bluetooth reconnect pause is now session-only; startup and enabled wake reconnect to the last successful peer. Windows flasher v1.3 unchanged.
+> **Current source v0.2.15:** [Release notes](RELEASE-v0.2.15.md) and [physical MEMS bench checklist](MEMS-BENCH.md). Startup reconnect and media readiness are event-driven; connection/reconnect chimes wait for 850 ms of settled playback readiness. Session-only reconnect pause retained. Windows flasher v1.3 unchanged.
 
 # Superscope v0.2.1 — acoustic analysis expansion
 
@@ -10,7 +10,7 @@ Current instructions: [RELEASE-v0.2.0.md](RELEASE-v0.2.0.md). Standard firmware 
 
 # Superscope v0.1.9 — efficiency and architecture audit
 
-Current instructions: [RELEASE-v0.2.14.md](RELEASE-v0.2.14.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and Windows flasher v1.2 package compatibility are mandatory (v1.3 recommended); release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
+Current instructions: [RELEASE-v0.2.15.md](RELEASE-v0.2.15.md). See [CODE-AUDIT.md](CODE-AUDIT.md) for the changes, verification, and remaining risks. Automatic normal releases on main and Windows flasher v1.2 package compatibility are mandatory (v1.3 recommended); release organization is the repository owner's responsibility. The 42 settings, existing controls, default unmuted startup, volume popup, native AVRCP and optional future AGC remain unchanged. No Android app. Research prototype, not clinically validated.
 
 ## Historical documentation
 

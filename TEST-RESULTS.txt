@@ -1,8 +1,9 @@
-Superscope v0.2.14 firmware host regression results
+Superscope v0.2.15 firmware host regression results
 ESP32 target compilation and hardware tests not run locally. Windows flasher unchanged.
 
 PASS: audio loop wraparound, gain response, startup ramp and peak limit
 PASS: gestures, debounce, wraparound, filter sanity, digital ceiling, overlay timing, chime bounds
+PASS: connection chime waits for settled playback, readiness loss, cancellation, one-shot and rollover
 PASS: inactivity timeout, reset/cancel, countdown, rollover, retry delays, six-beep envelope and mixed limiter
 PASS: independent volume ramp, zero and max, notification scale, reference melody volume ratio
 PASS: saved catalog, targeted erase, bounded capacity, startup, session pause, retry and terminal-event policy
@@ -46,6 +47,6 @@ PASS: mock native SPP adapter lifecycle, denied open, approved framed request, t
 PASS: recording session, queue overflow/sample gap, exact cap, capture fault, stop, abandon, PCM and CRC; queue 4280 bytes
 PASS: C++ to Python wire/CRC interoperability, WAV byte accuracy, known gaps, missing frames, malformed data, missing END and complete recording
 PASS: schema descriptors match all 43 C++ entries
-/tmp/tmp47pospaw/dist/Superscope-Firmware-ESP32.zip
+/tmp/tmp4cm8fx6z/dist/Superscope-Firmware-ESP32.zip
 PASS: synthetic bench package manifest/hashes and invalid partition rejection (no actual firmware)
 WAV replay + synthetic annotation scoring: {'eligible_windows': 5, 'accepted_windows': 5, 'coverage': 1.0, 'mae': 2.842170943040401e-15, 'bias': 2.842170943040401e-15}

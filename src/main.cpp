@@ -562,7 +562,8 @@ void toast(const String& msg){message=msg;messageUntil=millis()+2600;dirty=true;
 String mac(const uint8_t* a){char b[18];snprintf(b,sizeof(b),"%02X:%02X:%02X:%02X:%02X:%02X",a[0],a[1],a[2],a[3],a[4],a[5]);return String(b);}
 bool btReady=false,scanning=false,connecting=false,connected=false,pendingConnect=false,manualStop=false;
 uint8_t target[6]={};String targetName;String btStatus="Starting";
-uint32_t nextRetry=0,nextMedia=0,connectAt=0,scanAt=0,profileAt=0,chimeAt=0;int attempts=0;
+uint32_t nextRetry=0,nextMedia=0,connectAt=0,scanAt=0,profileAt=0;int attempts=0;
+ConnectionChimeDelay connectionChime;
 bool wifiInitialized=false,wifiOff=false,chimeOnConnect=false;
 String btError="None",wifiError="None",bondStatus="Unknown",lastLink="None";
 uint32_t lastLinkMs=0,disconnectAt=0;bool disconnectPending=false;
@@ -774,7 +775,7 @@ void toggleAudioTest(){
 }
 void disconnectBT(){
   stopAudioTest();
-  manualStop=true;pauseReconnect(true);nextRetry=0;pendingConnect=false;streamActive=false;chimeAt=0;
+  manualStop=true;pauseReconnect(true);nextRetry=0;pendingConnect=false;streamActive=false;connectionChime.cancel();
   scanAfterDisconnect=false;switchAfterDisconnect=false;
   authorize(nullptr);flushAudio=true;endVolumeSession();
   if(btReady)setConnectable(false);
@@ -832,7 +833,7 @@ void handleBt(const BtEvent& e){
       importBonds();logBonds();{
         const auto action=ssbt::startupAction(manualStop,reconnectPaused,sleeping,s.reconnect,hasSaved,wokeFromSleep,s.wakeReconnect,s.scanBoot);
         Serial.printf("[BT] startup: wake=%d auto=%d wakeReconnect=%d saved=%d paused=%d stopped=%d action=%s\n",wokeFromSleep,s.reconnect,s.wakeReconnect,hasSaved,reconnectPaused,manualStop,action==ssbt::StartupAction::Reconnect?"reconnect":action==ssbt::StartupAction::Discover?"discover":"idle");
-        if(action==ssbt::StartupAction::Reconnect){memcpy(target,saved,6);targetName=savedName;nextRetry=millis()+500;btStatus="Reconnecting";}
+        if(action==ssbt::StartupAction::Reconnect){memcpy(target,saved,6);targetName=savedName;nextRetry=millis();if(!nextRetry)nextRetry=1;btStatus="Reconnecting";}
         else if(action==ssbt::StartupAction::Discover)beginScan();
       }break;
     case PROFILE_DOWN:btReady=false;Serial.println("[BT] A2DP profile stopped");break;
@@ -845,7 +846,7 @@ void handleBt(const BtEvent& e){
     case CONNECTION:
       Serial.printf("[BT %lu] A2DP %s peer=%s reason=%d (%s) permitted=%d elapsed=%lu ms\n",(unsigned long)millis(),connName(e.a),mac(e.addr).c_str(),e.b,e.a==0?(e.b==0?"normal/local-or-remote":"abnormal"):"n/a",permitted(e.addr),(unsigned long)(millis()-connectAt));
       if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTING&&permitted(e.addr)&&!manualStop&&!sleeping&&!disconnectPending){if(!connecting)connectAt=millis();connecting=true;nextRetry=0;btStatus="Connecting";}
-      if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTING&&ssbt::terminalForTarget(e.addr,target,connected||connecting||disconnectPending)){if(!disconnectPending)disconnectAt=millis();disconnectPending=true;}
+      if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTING&&ssbt::terminalForTarget(e.addr,target,connected||connecting||disconnectPending)){if(!disconnectPending)disconnectAt=millis();disconnectPending=true;connectionChime.cancel();}
       if(e.a==ESP_A2D_CONNECTION_STATE_CONNECTED){
         if(sleeping||manualStop||disconnectPending||!permitted(e.addr)){Serial.printf("[BT] rejecting unselected/late peer %s\n",mac(e.addr).c_str());uint8_t a[6];memcpy(a,e.addr,6);if(ssbt::same(a,target)&&!disconnectPending){disconnectPending=true;disconnectAt=millis();teardownTimedOut=false;}btStep("Reject connection",esp_a2d_source_disconnect(a));break;}
         if(connected)break; // duplicate link notification must not restart an in-flight command
@@ -856,19 +857,19 @@ void handleBt(const BtEvent& e){
         Serial.printf("[BT] Connected to %s\n",targetName.c_str());
         memcpy(saved,e.addr,6);hasSaved=true;savedName=targetName.length()?targetName:mac(saved);
         prefs.putBytes("peer",saved,6);prefs.putString("peername",savedName);rememberPeer(saved,savedName);pauseReconnect(false);logBonds();
-        flushAudio=true;syncAudio();startVolumeSession();btStatus="Connected";nextMedia=millis()+200;
+        flushAudio=true;syncAudio();startVolumeSession();btStatus="Connected";nextMedia=millis();
       }else if(e.a==ESP_A2D_CONNECTION_STATE_DISCONNECTED){
         if(!ssbt::terminalForTarget(e.addr,target,connected||connecting||disconnectPending))break;
-        connected=false;connecting=false;disconnectPending=false;streamActive=false;endVolumeSession();stopAudioTest();chimeAt=0;btStatus="Disconnected";lastLink=String("A2DP reason ")+e.b;
+        connected=false;connecting=false;disconnectPending=false;streamActive=false;endVolumeSession();stopAudioTest();connectionChime.cancel();btStatus="Disconnected";lastLink=String("A2DP reason ")+e.b;
         teardownTimedOut=false;settleUntil=millis()+500;authorize(nullptr);
         if(!manualStop&&!sleeping)scheduleRetry();
         if(!nextRetry&&btReady&&!sleeping)setConnectable(false);
       }break;
     case AUDIO_STATE:{Serial.printf("[BT %lu] audio state=%d peer=%s\n",(unsigned long)millis(),e.a,mac(e.addr).c_str());if(!permitted(e.addr))break;bool was=streamActive.load();streamActive=connected && !manualStop && e.a==ESP_A2D_AUDIO_STATE_STARTED;
       if(connected)btStatus=streamActive?"Streaming":"Connected";
-      if(streamActive&&!was){Serial.println("[BT] Audio stream started");if(chimeOnConnect){chimeAt=millis()+350;chimeOnConnect=false;}}
-      if(!streamActive){chimeAt=0;stopAudioTest();}break;}
-    case MEDIA_ACK:Serial.printf("[BT %lu] media ACK cmd=%d status=%d\n",(unsigned long)millis(),e.a,e.b);if(connected&&!manualStop&&!sleeping&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)btStep("Media start",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START));break;
+      if(streamActive&&!was){const uint32_t started=millis();Serial.println("[BT] Audio stream started");Serial.printf("[BT] stream timing: uptime=%lu ms attempt-to-stream=%lu ms\n",(unsigned long)started,(unsigned long)(started-connectAt));if(chimeOnConnect){connectionChime.arm();chimeOnConnect=false;}}
+      if(!streamActive){connectionChime.cancel();stopAudioTest();}break;}
+    case MEDIA_ACK:Serial.printf("[BT %lu] media ACK cmd=%d status=%d\n",(unsigned long)millis(),e.a,e.b);if(btReady&&connected&&!disconnectPending&&!manualStop&&!sleeping&&!streamActive&&e.a==ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY&&e.b==ESP_A2D_MEDIA_CTRL_ACK_SUCCESS)btStep("Media start",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START));break;
     case AUTH_RESULT:
       Serial.printf("[BT %lu] authentication peer=%s status=0x%02x\n",(unsigned long)millis(),mac(e.addr).c_str(),e.a);
       if(e.a==ESP_BT_STATUS_SUCCESS){if(permitted(e.addr)&&!manualStop)rememberPeer(e.addr,targetName);logBonds();}
@@ -907,12 +908,12 @@ void serviceBT(){
   BtEvent e;for(unsigned i=0;i<16&&events&&xQueueReceive(events,&e,0)==pdTRUE;++i)handleBt(e);
   uint32_t now=millis();serviceVolume(now);
   if(profileAt&&(int32_t)(now-profileAt)>=0){profileAt=0;btError="A2DP ready timeout";btStatus="A2DP timeout";toast(btError);}
-  if(chimeAt&&(int32_t)(now-chimeAt)>=0&&playbackTarget.load()>=0){chimeAt=0;if(playbackTarget.load()>0&&streamActive&&!muted&&!audioTestEnabled){chimeRequest++;toast("Connection chime");}}
+  if(connectionChime.poll(now,connected&&streamActive&&!sleeping&&!manualStop&&!disconnectPending&&playbackTarget.load()>=0)){if(playbackTarget.load()>0&&!muted&&!audioTestEnabled){chimeRequest++;toast("Connection chime");}}
   if(scanning && now-scanAt>(uint32_t)(s.scanSec+8)*1000){esp_bt_gap_cancel_discovery();scanAt=now;}
   if(connecting&&!disconnectPending&&now-connectAt>22000){btStep("Timed out; disconnect",esp_a2d_source_disconnect(target));disconnectPending=true;disconnectAt=now;btError="Connection timeout";toast("Connection timeout");}
   if(disconnectPending&&now-disconnectAt>5000&&!sleeping&&!teardownTimedOut){
     // Do not start another peer until the old A2DP teardown is confirmed.
-    teardownTimedOut=true;streamActive=false;endVolumeSession();authorize(nullptr);nextRetry=0;manualStop=true;pauseReconnect(true);setConnectable(false);
+    teardownTimedOut=true;streamActive=false;connectionChime.cancel();endVolumeSession();authorize(nullptr);nextRetry=0;manualStop=true;pauseReconnect(true);setConnectable(false);
     scanAfterDisconnect=false;switchAfterDisconnect=false;if(forgetPending)finishForget(false);
     lastLink="Disconnect timeout";btStatus="Disconnect timeout";toast("Retry disconnect or restart");
   }
@@ -923,7 +924,7 @@ void serviceBT(){
     else if(switchAfterDisconnect){switchAfterDisconnect=false;chooseDevice(switchDevice);}
     else if(nextRetry&&(int32_t)(now-nextRetry)>=0){nextRetry=0;if(ssbt::retryAllowed(manualStop,reconnectPaused,sleeping,s.reconnect,hasSaved,ssbt::same(target,saved),attempts,s.retries))connectTarget();}
   }
-  if(!sleeping&&connected&&!manualStop&&!streamActive&&(int32_t)(now-nextMedia)>=0){nextMedia=now+1500;btStep("Media ready query",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY));}
+  if(btReady&&!sleeping&&connected&&!disconnectPending&&!manualStop&&!streamActive&&(int32_t)(now-nextMedia)>=0){nextMedia=now+1500;btStep("Media ready query",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY));}
   static uint32_t drops=0;if(droppedEvents.load()!=drops){drops=droppedEvents.load();Serial.printf("[BT] event queue drops=%lu\n",(unsigned long)drops);}
 }
 
@@ -1518,7 +1519,7 @@ void beginShutdown(){
 #ifdef SUPERSCOPE_SPP_LAB
   sppLab.revoke(millis(),"shutdown");
 #endif
-  sleeping=true;warningEnabled=false;stopAudioTest();saveNow();manualStop=true;nextRetry=0;pendingConnect=false;chimeAt=0;audioMuted=true;shutdownAt=millis();shutdownPhase=1;dirty=true;
+  sleeping=true;warningEnabled=false;stopAudioTest();saveNow();manualStop=true;nextRetry=0;pendingConnect=false;connectionChime.cancel();audioMuted=true;shutdownAt=millis();shutdownPhase=1;dirty=true;
   Serial.println("[POWER] saving settings and stopping audio");stopMicRequested=true;
   if(btReady){setConnectable(false);if(scanning)btStep("Sleep cancel scan",esp_bt_gap_cancel_discovery());if(connected&&streamActive)btStep("Sleep media stop",esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_STOP));}
 }

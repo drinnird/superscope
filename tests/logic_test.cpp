@@ -66,7 +66,17 @@ int main(){
   power.activity(309999);assert(!power.warning&&!power.due(369998,1)&&power.due(369999,1));
   power.activity(UINT32_MAX-50);assert(!power.due(59948,1)&&power.due(59949,1));
   power.startWarning(UINT32_MAX-20);assert(!power.expired(9978)&&power.expired(9979));
-  assert(retryDelayMs(1)==1000&&retryDelayMs(2)==2000&&retryDelayMs(3)==5000&&retryDelayMs(6)==10000);
+  assert(retryDelayMs(0)==500&&retryDelayMs(1)==500&&retryDelayMs(2)==1000&&retryDelayMs(3)==5000&&retryDelayMs(5)==5000&&retryDelayMs(6)==10000);
+  ConnectionChimeDelay chime;
+  assert(!chime.poll(100,true));chime.arm();
+  assert(!chime.poll(200,false)&&!chime.poll(2000,false));
+  assert(!chime.poll(2100,true)&&!chime.poll(2949,true)&&chime.poll(2950,true));
+  assert(!chime.poll(4000,true)); // one-shot
+  chime.arm();assert(!chime.poll(5000,true));assert(!chime.poll(5700,false));
+  assert(!chime.poll(5800,true)&&!chime.poll(6649,true)&&chime.poll(6650,true));
+  chime.arm();assert(!chime.poll(7000,true));chime.cancel();assert(!chime.poll(9000,true));
+  chime.arm();assert(!chime.poll(UINT32_MAX-100,true));assert(!chime.poll(748,true)&&chime.poll(749,true));
+  puts("PASS: connection chime waits for settled playback, readiness loss, cancellation, one-shot and rollover");
   const unsigned fs=44100;int groups=0;bool was=false;int maxAlert=0;
   // Measure occupied 10-ms windows, ignoring zero crossings within each beep.
   for(unsigned ms=0;ms<2300;ms+=10){bool active=false;for(unsigned i=fs*ms/1000;i<fs*(ms+10)/1000;i++){int16_t w=warningNote(i,fs);active|=w!=0;maxAlert=std::max(maxAlert,abs((int)w));assert(abs((int)mixWarning(8000,w))<=8192);}if(active&&!was)groups++;was=active;}
